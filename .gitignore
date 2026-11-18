@@ -1,0 +1,18 @@
+# .NET build artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# Bundled runtime / distribution output & large binaries
+dist/
+tools/*.exe
+tools/*.dll
+work_cache/
+data/
+test_output/
+*.mp4
+*.mov
+*.mkv
+*.tmp

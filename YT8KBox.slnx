@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/YT8KBox.App/YT8KBox.App.csproj" />
+    <Project Path="src/YT8KBox.Core/YT8KBox.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/YT8KBox.Verify/YT8KBox.Verify.csproj" />
+  </Folder>
+</Solution>

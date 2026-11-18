@@ -1,0 +1,28 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\YT8KBox.Core\YT8KBox.Core.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>YT8KBox</AssemblyName>
+    <RootNamespace>YT8KBox.App</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <TieredPGO>true</TieredPGO>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Product>YT8KBox - YouTube 8K 極致保真影音典藏箱</Product>
+    <Company>YT8KBox Studio</Company>
+    <Description>Windows 最高效能 YouTube 8K 影音封裝與時間導航目錄產生工具</Description>
+    <Copyright>Copyright (c) 2026 YT8KBox Studio</Copyright>
+  </PropertyGroup>
+
+</Project>

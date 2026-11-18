@@ -1,0 +1,482 @@
+﻿<Window x:Class="YT8KBox.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="YT8KBox — YouTube 8K 極致保真影音典藏箱 (Windows 旗艦硬體加速版)"
+        Width="1360"
+        Height="860"
+        MinWidth="1080"
+        MinHeight="720"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgPrimaryBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        FontFamily="Microsoft JhengHei UI, Segoe UI"
+        AllowDrop="True"
+        DragOver="Window_DragOver"
+        Drop="Window_Drop"
+        Closing="Window_Closing">
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="14"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 頂部品牌與 GPU 硬體加速狀態列 -->
+        <Border Grid.Row="0"
+                Background="{StaticResource BgCardBrush}"
+                BorderBrush="{StaticResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="18,14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Vertical">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="#2563EB" CornerRadius="6" Padding="8,3" Margin="0,0,10,0">
+                            <TextBlock Text="8K ULTRA BOX" FontWeight="Bold" FontSize="12" Foreground="White"/>
+                        </Border>
+                        <TextBlock Text="YouTube 8K 極致保真影音典藏箱"
+                                   FontSize="20"
+                                   FontWeight="Bold"
+                                   Foreground="{StaticResource TextPrimaryBrush}"/>
+                    </StackPanel>
+                    <TextBlock Text="零裁切零拉伸原比例保真 · 拍攝時間順序排列 · 256GB / 12小時智慧分 Part · 5,000字時間導航自動產生"
+                               FontSize="12.5"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               Margin="0,5,0,0"/>
+                </StackPanel>
+
+                <!-- 右側 GPU 硬體晶片狀態徽章 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="#0D2818"
+                            BorderBrush="#10B981"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="12,7"
+                            Margin="0,0,10,0">
+                        <TextBlock Text="{Binding HardwareBadgeText}"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#34D399"
+                                   MaxWidth="560"
+                                   TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding HardwareBadgeText}"/>
+                    </Border>
+                    <Button Content="重新檢測硬體"
+                            Style="{StaticResource ModernButtonStyle}"
+                            Click="BtnReprobeHardware_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 主雙欄工作區 -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="455"/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 左欄：建立箱子任務與硬體加速設定 -->
+            <Border Grid.Column="0"
+                    Background="{StaticResource BgCardBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="18">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="1. 選擇照片與影片來源資料夾（支援拖放資料夾至此視窗）"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,6"/>
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0"
+                                     Style="{StaticResource ModernTextBoxStyle}"
+                                     Text="{Binding SourceFolderPath, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="可輸入或拖放包含 HEIC/JPG/RAW 照片與 HEVC/MP4/MOV 影片的根目錄"/>
+                            <Button Grid.Column="2"
+                                    Content="瀏覽..."
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Click="BtnBrowseSource_Click"/>
+                        </Grid>
+
+                        <TextBlock Text="2. 輸出儲存資料夾（產出 8K 影片箱與 YouTube 說明導航檔）"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,6"/>
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0"
+                                     Style="{StaticResource ModernTextBoxStyle}"
+                                     Text="{Binding OutputFolderPath, UpdateSourceTrigger=PropertyChanged}"/>
+                            <Button Grid.Column="2"
+                                    Content="變更..."
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Click="BtnBrowseOutput_Click"/>
+                        </Grid>
+
+                        <TextBlock Text="3. 製作畫質與音質選項（預設自動選取最高畫質上限）"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,6"/>
+                        <ComboBox ItemsSource="{Binding QualityPresets}"
+                                  SelectedItem="{Binding SelectedPreset}"
+                                  DisplayMemberPath="DisplayName"
+                                  FontSize="12.5"
+                                  Padding="10,8"
+                                  Margin="0,0,0,6"/>
+                        <TextBlock Text="{Binding SelectedPresetSubtitle}"
+                                   FontSize="11.5"
+                                   Foreground="#58A6FF"
+                                   TextWrapping="Wrap"
+                                   Margin="2,0,0,16"/>
+
+                        <TextBlock Text="4. GPU 晶片硬體加速引擎（Intel 255H / 14700K 深度最佳化）"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,6"/>
+                        <ComboBox ItemsSource="{Binding EncoderOptions}"
+                                  SelectedItem="{Binding SelectedEncoderOption}"
+                                  DisplayMemberPath="DisplayLabel"
+                                  FontSize="12.5"
+                                  Padding="10,8"
+                                  Margin="0,0,0,16"/>
+
+                        <TextBlock Text="5. 箱子時間與 YouTube 自動分 Part 規則"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,8"/>
+
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="單張照片秒數" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                <TextBox Style="{StaticResource ModernTextBoxStyle}"
+                                         Text="{Binding PhotoDurationText, UpdateSourceTrigger=PropertyChanged}"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="單 Part 時長上限(小時)" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                <TextBox Style="{StaticResource ModernTextBoxStyle}"
+                                         Text="{Binding MaxPartHoursText, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="YouTube 上限為 12 小時，預設 11.96 小時預留安全緩衝"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="單 Part 容量上限(GB)" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                <TextBox Style="{StaticResource ModernTextBoxStyle}"
+                                         Text="{Binding MaxPartGbText, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="YouTube 上限為 256 GB，預設 252 GB 預留封裝標頭緩衝"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <Border Background="#0D1117"
+                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="12,10"
+                                Margin="0,2,0,16">
+                            <StackPanel>
+                                <CheckBox IsChecked="{Binding AutoResumeOnStartup}"
+                                          Foreground="{StaticResource TextPrimaryBrush}"
+                                          FontSize="12.5"
+                                          Margin="0,0,0,8"
+                                          Content="開啟程式時自動接續上次未完成的工作佇列"/>
+                                <CheckBox IsChecked="{Binding AutoStartWindowsLogin}"
+                                          Foreground="{StaticResource TextPrimaryBrush}"
+                                          FontSize="12.5"
+                                          Margin="0,0,0,8"
+                                          Content="Windows 重開機登入後自動啟動接續任務（免管理員權限）"/>
+                                <CheckBox IsChecked="{Binding CleanCacheOnComplete}"
+                                          Foreground="{StaticResource TextPrimaryBrush}"
+                                          FontSize="12.5"
+                                          Content="無損合併完成後自動清除暫存切片以釋放硬碟空間"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 動作按鈕 -->
+                        <Button Content="⚡ 加入佇列並立即開始製作 8K 箱子"
+                                Style="{StaticResource AccentButtonStyle}"
+                                FontSize="14.5"
+                                Padding="14,12"
+                                Margin="0,0,0,10"
+                                Click="BtnAddAndStart_Click"/>
+
+                        <Button Content="📥 僅加入多工作排程佇列（稍後批次處理）"
+                                Style="{StaticResource ModernButtonStyle}"
+                                Padding="12,9"
+                                Click="BtnEnqueueOnly_Click"/>
+
+                        <TextBlock Text="支援格式：HEIC / HEIF / AVIF / RAW(CR3,NEF,ARW,DNG) / JXL / WebP / PNG / TIFF / JPG 照片；HEVC(H.265 10-bit/HDR) / AV1 / ProRes / MP4 / MOV / MKV / AVI / MTS 等全系列影片。"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="2,14,0,0"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- 右欄：上半部多工作佇列管理 + 下半部 YouTube 5000 字時間導航與系統日誌 -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="1.15*"/>
+                    <RowDefinition Height="14"/>
+                    <RowDefinition Height="1*"/>
+                </Grid.RowDefinitions>
+
+                <!-- 多工作佇列與暫停/接續控制中心 -->
+                <Border Grid.Row="0"
+                        Background="{StaticResource BgCardBrush}"
+                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="16">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="12"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Orientation="Vertical" VerticalAlignment="Center">
+                                <TextBlock Text="多工作排程佇列（支援隨時暫停、關機重開接續）"
+                                           FontSize="15"
+                                           FontWeight="Bold"/>
+                                <TextBlock Text="點選下方任一任務可即時檢視進度與產出的各 Part 時間導航目錄"
+                                           FontSize="12"
+                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="▶ 開始 / 繼續佇列"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Margin="0,0,8,0"
+                                        Click="BtnStartQueue_Click"/>
+                                <Button Content="⏸ 暫停目前工作"
+                                        Style="{StaticResource ModernButtonStyle}"
+                                        Margin="0,0,8,0"
+                                        Click="BtnPauseQueue_Click"/>
+                                <Button Content="↑"
+                                        ToolTip="調高佇列優先順序"
+                                        Style="{StaticResource ModernButtonStyle}"
+                                        Margin="0,0,4,0"
+                                        Click="BtnMoveUp_Click"/>
+                                <Button Content="↓"
+                                        ToolTip="調低佇列優先順序"
+                                        Style="{StaticResource ModernButtonStyle}"
+                                        Margin="0,0,8,0"
+                                        Click="BtnMoveDown_Click"/>
+                                <Button Content="重試"
+                                        Style="{StaticResource ModernButtonStyle}"
+                                        Margin="0,0,8,0"
+                                        Click="BtnRetryJob_Click"/>
+                                <Button Content="移除"
+                                        Style="{StaticResource ModernButtonStyle}"
+                                        Click="BtnRemoveJob_Click"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <ListBox Grid.Row="2"
+                                 ItemsSource="{Binding JobRows}"
+                                 SelectedItem="{Binding SelectedJobRow}"
+                                 Background="#0D1117"
+                                 BorderBrush="{StaticResource BorderSubtleBrush}"
+                                 BorderThickness="1"
+                                 HorizontalContentAlignment="Stretch"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#161B22"
+                                            BorderBrush="#30363D"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="12,10"
+                                            Margin="2,4">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="6"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="6"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <Grid Grid.Row="0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <Border Grid.Column="0"
+                                                        Background="{Binding StatusBadgeColor}"
+                                                        CornerRadius="4"
+                                                        Padding="8,2"
+                                                        Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding StatusBadgeText}"
+                                                               FontSize="11.5"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="White"/>
+                                                </Border>
+
+                                                <TextBlock Grid.Column="1"
+                                                           Text="{Binding Title}"
+                                                           FontSize="14"
+                                                           FontWeight="Bold"
+                                                           Foreground="#F0F6FC"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis"/>
+
+                                                <TextBlock Grid.Column="2"
+                                                           Text="{Binding ProgressLabel}"
+                                                           FontSize="12.5"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#58A6FF"
+                                                           VerticalAlignment="Center"/>
+                                            </Grid>
+
+                                            <ProgressBar Grid.Row="2"
+                                                         Minimum="0"
+                                                         Maximum="100"
+                                                         Value="{Binding ProgressPercent, Mode=OneWay}"
+                                                         Height="8"
+                                                         Background="#0D1117"
+                                                         Foreground="#2563EB"
+                                                         BorderThickness="0"/>
+
+                                            <Grid Grid.Row="4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0"
+                                                           Text="{Binding StatusDetail}"
+                                                           FontSize="12"
+                                                           Foreground="#8B949E"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </Grid>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </Border>
+
+                <!-- 下半部：5,000字內 YouTube 時間導航目錄預覽 & 執行日誌分頁 -->
+                <Border Grid.Row="2"
+                        Background="{StaticResource BgCardBrush}"
+                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="14">
+                    <TabControl Background="Transparent" BorderThickness="0">
+                        <TabItem Header="  📑 YouTube 時間導航說明目錄 (5,000字內自動適配)  " FontSize="13">
+                            <Grid Margin="0,10,0,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="8"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="選擇分卷：" VerticalAlignment="Center" Foreground="#F0F6FC" Margin="0,0,6,0"/>
+                                        <ComboBox Width="110"
+                                                  ItemsSource="{Binding SelectedJobParts}"
+                                                  SelectedItem="{Binding SelectedPart}"
+                                                  DisplayMemberPath="PartNumber"
+                                                  Padding="8,4"/>
+                                    </StackPanel>
+
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding SelectedPartSummary}"
+                                               VerticalAlignment="Center"
+                                               Foreground="#34D399"
+                                               FontSize="12.5"
+                                               TextTrimming="CharacterEllipsis"/>
+
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                        <Button Content="📋 複製本 Part 說明文字"
+                                                Style="{StaticResource AccentButtonStyle}"
+                                                Margin="0,0,8,0"
+                                                Click="BtnCopyDescription_Click"/>
+                                        <Button Content="📂 開啟輸出資料夾"
+                                                Style="{StaticResource ModernButtonStyle}"
+                                                Margin="0,0,8,0"
+                                                Click="BtnOpenOutput_Click"/>
+                                        <Button Content="🎬 播放影片"
+                                                Style="{StaticResource ModernButtonStyle}"
+                                                Click="BtnPlayVideo_Click"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <TextBox Grid.Row="2"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         Text="{Binding SelectedPartDescription, Mode=OneWay}"
+                                         IsReadOnly="True"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         VerticalScrollBarVisibility="Auto"
+                                         VerticalContentAlignment="Top"
+                                         FontFamily="Consolas, Microsoft JhengHei UI"
+                                         FontSize="12.5"/>
+                            </Grid>
+                        </TabItem>
+
+                        <TabItem Header="  🖥️ 即時硬體與封裝執行日誌  " FontSize="13">
+                            <Grid Margin="0,10,0,0">
+                                <TextBox x:Name="TxtSystemLog"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         Text="{Binding SystemLogText, Mode=OneWay}"
+                                         IsReadOnly="True"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         VerticalScrollBarVisibility="Auto"
+                                         VerticalContentAlignment="Top"
+                                         FontFamily="Consolas, Microsoft JhengHei UI"
+                                         FontSize="12"
+                                         TextChanged="TxtSystemLog_TextChanged"/>
+                            </Grid>
+                        </TabItem>
+                    </TabControl>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>
