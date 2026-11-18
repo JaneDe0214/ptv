@@ -135,11 +135,10 @@
                                    FontSize="13.5"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,6"/>
-                        <ComboBox ItemsSource="{Binding QualityPresets}"
+                        <ComboBox Style="{StaticResource ModernComboBoxStyle}"
+                                  ItemsSource="{Binding QualityPresets}"
                                   SelectedItem="{Binding SelectedPreset}"
                                   DisplayMemberPath="DisplayName"
-                                  FontSize="12.5"
-                                  Padding="10,8"
                                   Margin="0,0,0,6"/>
                         <TextBlock Text="{Binding SelectedPresetSubtitle}"
                                    FontSize="11.5"
@@ -151,11 +150,10 @@
                                    FontSize="13.5"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,6"/>
-                        <ComboBox ItemsSource="{Binding EncoderOptions}"
+                        <ComboBox Style="{StaticResource ModernComboBoxStyle}"
+                                  ItemsSource="{Binding EncoderOptions}"
                                   SelectedItem="{Binding SelectedEncoderOption}"
                                   DisplayMemberPath="DisplayLabel"
-                                  FontSize="12.5"
-                                  Padding="10,8"
                                   Margin="0,0,0,16"/>
 
                         <TextBlock Text="5. 箱子時間與 YouTube 自動分 Part 規則"
@@ -400,7 +398,7 @@
                         CornerRadius="10"
                         Padding="14">
                     <TabControl Background="Transparent" BorderThickness="0">
-                        <TabItem Header="  📑 YouTube 時間導航說明目錄 (5,000字內自動適配)  " FontSize="13">
+                        <TabItem Header="📑 YouTube 時間導航說明目錄 (5,000字內自動適配)" Style="{StaticResource ModernTabItemStyle}">
                             <Grid Margin="0,10,0,0">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -417,11 +415,11 @@
 
                                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
                                         <TextBlock Text="選擇分卷：" VerticalAlignment="Center" Foreground="#F0F6FC" Margin="0,0,6,0"/>
-                                        <ComboBox Width="110"
+                                        <ComboBox Width="165"
+                                                  Style="{StaticResource ModernComboBoxStyle}"
                                                   ItemsSource="{Binding SelectedJobParts}"
                                                   SelectedItem="{Binding SelectedPart}"
-                                                  DisplayMemberPath="PartNumber"
-                                                  Padding="8,4"/>
+                                                  DisplayMemberPath="DisplayLabel"/>
                                     </StackPanel>
 
                                     <TextBlock Grid.Column="1"
@@ -459,7 +457,7 @@
                             </Grid>
                         </TabItem>
 
-                        <TabItem Header="  🖥️ 即時硬體與封裝執行日誌  " FontSize="13">
+                        <TabItem Header="🖥️ 即時硬體與封裝執行日誌" Style="{StaticResource ModernTabItemStyle}">
                             <Grid Margin="0,10,0,0">
                                 <TextBox x:Name="TxtSystemLog"
                                          Style="{StaticResource ModernTextBoxStyle}"

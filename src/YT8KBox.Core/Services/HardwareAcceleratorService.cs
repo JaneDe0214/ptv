@@ -169,10 +169,24 @@ public sealed class HardwareAcceleratorService
         if (candidates.Count == 0)
         {
             // 自動回退至支援任意解析度的 CPU 軟體編碼器
-            return summary.AvailableEncoders
+            var swFallback = summary.AvailableEncoders
                 .Where(e => !e.IsHardwareAccelerated)
                 .OrderByDescending(e => e.PriorityScore)
-                .First();
+                .FirstOrDefault();
+
+            return swFallback ?? summary.AvailableEncoders.FirstOrDefault() ?? new HardwareEncoderInfo
+            {
+                Id = "cpu_libx265",
+                FfmpegEncoderName = "libx265",
+                DisplayName = "CPU 軟體編碼保底 (x265)",
+                HardwareDeviceName = summary.CpuName,
+                Vendor = GpuVendor.CpuSoftware,
+                CodecFamily = VideoCodecFamily.Hevc,
+                Supports8K = true,
+                Supports10Bit = true,
+                RecommendedParallelWorkers = 1,
+                PriorityScore = 100
+            };
         }
 
         if (!string.IsNullOrWhiteSpace(preferredEncoderId) &&
@@ -322,6 +336,10 @@ public sealed class HardwareAcceleratorService
         else if (vendor == GpuVendor.Nvidia)
         {
             args.AddRange(["-preset", "p1"]);
+        }
+        else if (vendor == GpuVendor.MicrosoftDirectX && encoderName == "hevc_mf")
+        {
+            args.AddRange(["-hw_encoding", "1"]);
         }
         else if (vendor == GpuVendor.CpuSoftware && encoderName == "libx265")
         {

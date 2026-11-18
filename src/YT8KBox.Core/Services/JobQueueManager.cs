@@ -11,12 +11,12 @@ public sealed class AppPersistedSettings
     public string PreferredEncoderId { get; set; } = "auto";
     public bool AutoResumeQueueOnStartup { get; set; } = true;
     public bool CleanSegmentCacheAfterMerge { get; set; } = true;
+    public bool WasManuallyPaused { get; set; }
 }
 
 /// <summary>
 /// 多工作佇列、隨時暫停與跨開機斷點續傳管理中樞：
-/// 支援多任務排隊、即時硬體雙引擎並行加速、安全暫停（立即終止當前暫存切片並保留所有已完成切片）、
-/// 以及下次開機啟動自動從上次中斷處接續。
+/// 具備完整執行緒安全鎖定、節流檢查點寫入、單一執行中任務安全取消移除，以及智慧區分手動暫停與斷電接續。
 /// </summary>
 public sealed class JobQueueManager
 {
@@ -33,9 +33,14 @@ public sealed class JobQueueManager
     private readonly Lock _stateLock = new();
     private readonly SemaphoreSlim _saveSemaphore = new(1, 1);
     private CancellationTokenSource? _workerCts;
+    private CancellationTokenSource? _currentJobCts;
+    private string? _currentRunningJobId;
     private Task? _workerLoopTask;
+    private long _lastThrottledSaveTick;
 
-    public List<BoxJob> Jobs { get; private set; } = [];
+    private List<BoxJob> _jobs = [];
+    public IReadOnlyList<BoxJob> Jobs => GetJobsSnapshot();
+
     public AppPersistedSettings Settings { get; private set; } = new();
     public bool IsRunning => _workerLoopTask is { IsCompleted: false };
 
@@ -45,6 +50,14 @@ public sealed class JobQueueManager
     public JobQueueManager(HardwareAcceleratorService hwService)
     {
         _hwService = hwService;
+    }
+
+    public List<BoxJob> GetJobsSnapshot()
+    {
+        lock (_stateLock)
+        {
+            return [.. _jobs];
+        }
     }
 
     public async Task InitializeAsync(CancellationToken ct = default)
@@ -103,7 +116,6 @@ public sealed class JobQueueManager
             {
                 foreach (BoxJob job in loadedJobs)
                 {
-                    // 若上次電腦關機或斷電時處於執行中狀態，安全轉為待接續狀態
                     if (job.Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
                     {
                         job.Status = JobStatus.Paused;
@@ -119,7 +131,7 @@ public sealed class JobQueueManager
                     RecalculateJobCounters(job);
                 }
 
-                Jobs = loadedJobs;
+                _jobs = loadedJobs;
             }
 
             NotifyStateChanged();
@@ -130,15 +142,28 @@ public sealed class JobQueueManager
         }
     }
 
-    public async Task SaveQueueStateAsync()
+    public async Task SaveQueueStateAsync(bool throttled = false)
     {
+        if (throttled)
+        {
+            long nowTick = Environment.TickCount64;
+            long prevTick = Interlocked.Read(ref _lastThrottledSaveTick);
+            if (nowTick - prevTick < 1500)
+                return;
+            Interlocked.Exchange(ref _lastThrottledSaveTick, nowTick);
+        }
+        else
+        {
+            Interlocked.Exchange(ref _lastThrottledSaveTick, Environment.TickCount64);
+        }
+
         await _saveSemaphore.WaitAsync().ConfigureAwait(false);
         try
         {
             string json;
             lock (_stateLock)
             {
-                json = JsonSerializer.Serialize(Jobs, JsonOptions);
+                json = JsonSerializer.Serialize(_jobs, JsonOptions);
             }
             PortableEnvironment.AtomicWriteAllText(PortableEnvironment.QueueStateFilePath, json);
         }
@@ -162,16 +187,14 @@ public sealed class JobQueueManager
         long? customMaxPartSizeBytes = null,
         bool cleanCacheOnComplete = true)
     {
-        string cleanSource = Path.GetFullPath(sourceFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        string folderTitle = Path.GetFileName(cleanSource);
-        if (string.IsNullOrWhiteSpace(folderTitle))
-            folderTitle = "YT8KBox";
+        string cleanSource = PortableEnvironment.NormalizeDirectoryPath(sourceFolder);
+        string folderTitle = PortableEnvironment.ExtractFolderDisplayTitle(cleanSource);
 
         var job = new BoxJob
         {
             Title = folderTitle,
             SourceFolderPath = cleanSource,
-            OutputFolderPath = Path.GetFullPath(outputFolder),
+            OutputFolderPath = PortableEnvironment.NormalizeDirectoryPath(outputFolder),
             QualityPresetId = qualityPresetId,
             PreferredEncoderId = string.IsNullOrWhiteSpace(preferredEncoderId) ? "auto" : preferredEncoderId,
             PhotoDurationSeconds = Math.Clamp(photoDurationSeconds, 0.5, 600.0),
@@ -185,7 +208,7 @@ public sealed class JobQueueManager
 
         lock (_stateLock)
         {
-            Jobs.Add(job);
+            _jobs.Add(job);
         }
 
         _ = SaveQueueStateAsync();
@@ -196,14 +219,19 @@ public sealed class JobQueueManager
 
     public void StartOrResumeQueue()
     {
+        Settings.WasManuallyPaused = false;
+        SaveSettings();
+
         lock (_stateLock)
         {
-            foreach (BoxJob job in Jobs)
+            foreach (BoxJob job in _jobs)
             {
                 if (job.Status == JobStatus.Paused)
                 {
                     job.Status = JobStatus.Pending;
-                    job.StatusDetail = $"排隊接續中 ({job.CompletedItems}/{job.TotalItems})";
+                    job.StatusDetail = job.TotalItems > 0
+                        ? $"排隊接續中 ({job.CompletedItems}/{job.TotalItems})"
+                        : "排隊等待掃描中";
                 }
             }
 
@@ -220,8 +248,14 @@ public sealed class JobQueueManager
         NotifyStateChanged();
     }
 
-    public async Task PauseQueueAsync()
+    public async Task PauseQueueAsync(bool isShutdownAutoPause = false)
     {
+        if (!isShutdownAutoPause)
+        {
+            Settings.WasManuallyPaused = true;
+            SaveSettings();
+        }
+
         CancellationTokenSource? cts;
         Task? runningTask;
         lock (_stateLock)
@@ -250,20 +284,19 @@ public sealed class JobQueueManager
 
         lock (_stateLock)
         {
-            foreach (BoxJob job in Jobs)
+            foreach (BoxJob job in _jobs)
             {
                 if (job.Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging or JobStatus.Pending)
                 {
-                    if (job.CompletedItems > 0 || job.Items.Count > 0)
-                    {
-                        job.Status = JobStatus.Paused;
-                        job.StatusDetail = $"已暫停 — 已完成 {job.CompletedItems}/{job.TotalItems}，下次開機或點擊繼續可立即接續";
-                    }
+                    job.Status = JobStatus.Paused;
+                    job.StatusDetail = job.TotalItems > 0
+                        ? $"已暫停 — 已完成 {job.CompletedItems}/{job.TotalItems}，下次開機或點擊繼續可立即接續"
+                        : "已暫停排程 — 點擊開始可隨時啟動";
                 }
             }
         }
 
-        await SaveQueueStateAsync().ConfigureAwait(false);
+        await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
         NotifyStateChanged();
         EmitLog("工作佇列已安全暫停，所有已完成進度皆已寫入磁碟。");
     }
@@ -285,56 +318,86 @@ public sealed class JobQueueManager
     {
         lock (_stateLock)
         {
-            int idx = Jobs.FindIndex(j => j.JobId == jobId);
+            int idx = _jobs.FindIndex(j => j.JobId == jobId);
             if (idx < 0) return;
-            if (Jobs[idx].Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
-                return; // 執行中的項目不移動
-
-            int targetIdx = Math.Clamp(idx + delta, 0, Jobs.Count - 1);
-            if (targetIdx == idx) return;
-            if (Jobs[targetIdx].Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
+            if (_jobs[idx].Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
                 return;
 
-            (Jobs[idx], Jobs[targetIdx]) = (Jobs[targetIdx], Jobs[idx]);
+            int targetIdx = Math.Clamp(idx + delta, 0, _jobs.Count - 1);
+            if (targetIdx == idx) return;
+            if (_jobs[targetIdx].Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
+                return;
+
+            (_jobs[idx], _jobs[targetIdx]) = (_jobs[targetIdx], _jobs[idx]);
         }
 
         _ = SaveQueueStateAsync();
         NotifyStateChanged();
     }
 
-    public void RemoveJob(string jobId, bool deleteCache = true)
+    public async Task RemoveJobAsync(string jobId, bool deleteCache = true)
     {
-        BoxJob? target;
+        CancellationTokenSource? jobCtsToCancel = null;
         lock (_stateLock)
         {
-            target = Jobs.FirstOrDefault(j => j.JobId == jobId);
+            var target = _jobs.FirstOrDefault(j => j.JobId == jobId);
             if (target == null) return;
-            if (target.Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
-                return; // 請先暫停再移除執行中任務
 
-            Jobs.Remove(target);
+            if (_currentRunningJobId == jobId && _currentJobCts != null)
+            {
+                jobCtsToCancel = _currentJobCts;
+            }
+            else
+            {
+                _jobs.Remove(target);
+            }
+        }
+
+        if (jobCtsToCancel != null)
+        {
+            await jobCtsToCancel.CancelAsync().ConfigureAwait(false);
+            // 等待當前任務跳出清理
+            for (int i = 0; i < 40; i++)
+            {
+                lock (_stateLock)
+                {
+                    if (_currentRunningJobId != jobId)
+                        break;
+                }
+                await Task.Delay(50).ConfigureAwait(false);
+            }
+
+            lock (_stateLock)
+            {
+                var target = _jobs.FirstOrDefault(j => j.JobId == jobId);
+                if (target != null)
+                    _jobs.Remove(target);
+            }
         }
 
         if (deleteCache)
         {
-            string jobCacheDir = GetJobSegmentCacheDirectory(jobId);
+            string jobRootCache = Path.Combine(PortableEnvironment.WorkCacheDirectory, jobId);
             try
             {
-                if (Directory.Exists(jobCacheDir))
-                    Directory.Delete(jobCacheDir, recursive: true);
+                if (Directory.Exists(jobRootCache))
+                    Directory.Delete(jobRootCache, recursive: true);
             }
             catch { }
         }
 
-        _ = SaveQueueStateAsync();
+        await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
         NotifyStateChanged();
     }
+
+    public void RemoveJob(string jobId, bool deleteCache = true) =>
+        RemoveJobAsync(jobId, deleteCache).GetAwaiter().GetResult();
 
     public void RetryFailedJob(string jobId)
     {
         lock (_stateLock)
         {
-            var job = Jobs.FirstOrDefault(j => j.JobId == jobId);
+            var job = _jobs.FirstOrDefault(j => j.JobId == jobId);
             if (job == null) return;
 
             foreach (var item in job.Items.Where(i => i.Status == SegmentStatus.Failed))
@@ -356,35 +419,55 @@ public sealed class JobQueueManager
     public static string GetJobSegmentCacheDirectory(string jobId) =>
         Path.Combine(PortableEnvironment.WorkCacheDirectory, jobId, "segments");
 
-    private async Task RunQueueLoopAsync(CancellationToken ct)
+    private async Task RunQueueLoopAsync(CancellationToken queueCt)
     {
-        while (!ct.IsCancellationRequested)
+        while (!queueCt.IsCancellationRequested)
         {
             BoxJob? nextJob;
+            using var perJobCts = CancellationTokenSource.CreateLinkedTokenSource(queueCt);
+
             lock (_stateLock)
             {
-                nextJob = Jobs.FirstOrDefault(j => j.Status == JobStatus.Pending);
-            }
+                nextJob = _jobs.FirstOrDefault(j => j.Status == JobStatus.Pending);
+                if (nextJob == null)
+                    break;
 
-            if (nextJob == null)
-                break;
+                _currentRunningJobId = nextJob.JobId;
+                _currentJobCts = perJobCts;
+            }
 
             try
             {
-                await ExecuteSingleJobAsync(nextJob, ct).ConfigureAwait(false);
+                await ExecuteSingleJobAsync(nextJob, perJobCts.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (queueCt.IsCancellationRequested)
             {
                 break;
             }
+            catch (OperationCanceledException)
+            {
+                // 單一任務被使用者主動移除，安全繼續處理佇列中的下一個任務
+                EmitLog($"任務「{nextJob.Title}」已取消並移除。");
+            }
             catch (Exception ex)
             {
-                nextJob.Status = JobStatus.Failed;
-                nextJob.LastError = ex.Message;
-                nextJob.StatusDetail = $"錯誤：{ex.Message}";
+                lock (_stateLock)
+                {
+                    nextJob.Status = JobStatus.Failed;
+                    nextJob.LastError = ex.Message;
+                    nextJob.StatusDetail = $"錯誤：{ex.Message}";
+                }
                 EmitLog($"任務「{nextJob.Title}」發生錯誤：{ex.Message}");
-                await SaveQueueStateAsync().ConfigureAwait(false);
+                await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
                 NotifyStateChanged();
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    _currentRunningJobId = null;
+                    _currentJobCts = null;
+                }
             }
         }
 
@@ -398,37 +481,49 @@ public sealed class JobQueueManager
         string jobSegmentDir = GetJobSegmentCacheDirectory(job.JobId);
         Directory.CreateDirectory(jobSegmentDir);
 
-        // 1. 若尚未掃描過媒體清單，執行高速時間順序掃描
         if (job.Items.Count == 0)
         {
-            job.Status = JobStatus.Scanning;
-            job.StatusDetail = "正在掃描資料夾並解析 EXIF / 影片時間軸...";
+            lock (_stateLock)
+            {
+                job.Status = JobStatus.Scanning;
+                job.StatusDetail = "正在掃描資料夾並解析 EXIF / 影片時間軸...";
+            }
             NotifyStateChanged();
             EmitLog($"開始掃描資料夾：{job.SourceFolderPath}");
 
             var scanProgress = new Progress<(int Scanned, int Total, string CurrentFile)>(p =>
             {
-                job.StatusDetail = $"正在解析拍攝時間 ({p.Scanned}/{p.Total})：{p.CurrentFile}";
+                lock (_stateLock)
+                {
+                    job.StatusDetail = $"正在解析拍攝時間 ({p.Scanned}/{p.Total})：{p.CurrentFile}";
+                }
                 NotifyStateChanged();
             });
 
-            job.Items = await _scanner.ScanFolderAsync(
+            var scannedItems = await _scanner.ScanFolderAsync(
                 job.SourceFolderPath,
                 job.MaxPartDurationSeconds,
+                job.MaxPartSizeBytes,
+                job.OutputFolderPath,
+                preset.ContainerExtension,
                 scanProgress,
                 ct).ConfigureAwait(false);
 
-            job.TotalItems = job.Items.Count;
+            lock (_stateLock)
+            {
+                job.Items = scannedItems;
+                job.TotalItems = job.Items.Count;
+            }
+
             if (job.TotalItems == 0)
             {
                 throw new InvalidOperationException("所選資料夾內沒有找到任何受支援的照片或影片檔案。");
             }
 
             EmitLog($"掃描完成：共找到 {job.TotalItems} 個照片/影片項目，已嚴格依拍攝時間順序排列。");
-            await SaveQueueStateAsync().ConfigureAwait(false);
+            await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
         }
 
-        // 2. 探測並鎖定硬體加速編碼器（確保斷點續傳前後所有切片使用完全相同的編碼器規格）
         var hwSummary = await _hwService.GetCapabilitiesAsync(forceReprobe: false, ct).ConfigureAwait(false);
         string requestedEnc = !string.IsNullOrEmpty(job.LockedFfmpegEncoder)
             ? job.LockedFfmpegEncoder
@@ -437,29 +532,32 @@ public sealed class JobQueueManager
         HardwareEncoderInfo encoder = _hwService.SelectBestEncoder(hwSummary, preset, requestedEnc);
         if (string.IsNullOrEmpty(job.LockedFfmpegEncoder))
         {
-            job.LockedFfmpegEncoder = encoder.FfmpegEncoderName;
-            job.LockedUse10Bit = preset.Use10Bit && encoder.Supports10Bit;
-            await SaveQueueStateAsync().ConfigureAwait(false);
+            lock (_stateLock)
+            {
+                job.LockedFfmpegEncoder = encoder.FfmpegEncoderName;
+                job.LockedUse10Bit = preset.Use10Bit && encoder.Supports10Bit;
+            }
+            await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
         }
 
         bool actualUse10Bit = job.LockedUse10Bit;
         EmitLog($"任務「{job.Title}」啟用編碼引擎：{encoder.DisplayName} ({preset.Width}×{preset.Height} @{preset.Fps}fps {(actualUse10Bit ? "10-bit" : "8-bit")})");
 
-        // 3. 驗證磁碟上已完成的快取切片，支援關機後秒速續傳
-        VerifyExistingSegmentsOnDisk(job, preset, jobSegmentDir);
-        RecalculateJobCounters(job);
-        job.Status = JobStatus.Processing;
+        List<MediaItem> pendingItems;
+        lock (_stateLock)
+        {
+            VerifyExistingSegmentsOnDisk(job, preset, jobSegmentDir);
+            RecalculateJobCounters(job);
+            job.Status = JobStatus.Processing;
+            pendingItems = job.Items
+                .Where(i => i.Status != SegmentStatus.Completed)
+                .OrderBy(i => i.Index)
+                .ToList();
+        }
         NotifyStateChanged();
 
-        var pendingItems = job.Items
-            .Where(i => i.Status != SegmentStatus.Completed)
-            .OrderBy(i => i.Index)
-            .ToList();
-
         var sw = Stopwatch.StartNew();
-        int initialDone = job.CompletedItems;
         int newlyProcessed = 0;
-
         int workerCount = Math.Clamp(encoder.RecommendedParallelWorkers, 1, 4);
 
         await Parallel.ForEachAsync(pendingItems, new ParallelOptions
@@ -485,7 +583,6 @@ public sealed class JobQueueManager
             }
             catch (Exception itemEx)
             {
-                // 單一損毀檔案記錄失敗但不炸毀整個數千張照片的備份箱任務
                 EmitLog($"[警告] 檔案處理略過 ({item.FileName})：{itemEx.Message}");
             }
 
@@ -505,34 +602,37 @@ public sealed class JobQueueManager
             }
 
             NotifyStateChanged();
-
-            // 每完成一個切片即持久化檢查點，確保隨時斷電重開機零損失
-            await SaveQueueStateAsync().ConfigureAwait(false);
+            await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
         }).ConfigureAwait(false);
 
         ct.ThrowIfCancellationRequested();
 
-        RecalculateJobCounters(job);
-        if (job.CompletedItems == 0)
-        {
-            throw new InvalidOperationException("所有檔案皆無法完成解碼或轉碼，請確認來源檔案未損毀。");
-        }
+        await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
 
-        // 4. 自動分 PART 無損封裝與產生 5,000 字內 YouTube 時間導航說明
-        job.Status = JobStatus.Merging;
-        job.StatusDetail = "正在計算 YouTube 256GB / 12小時分 Part 並無損高速封裝...";
+        lock (_stateLock)
+        {
+            RecalculateJobCounters(job);
+            if (job.CompletedItems == 0)
+            {
+                throw new InvalidOperationException("所有檔案皆無法完成解碼或轉碼，請確認來源檔案未損毀。");
+            }
+            job.Status = JobStatus.Merging;
+            job.StatusDetail = "正在計算 YouTube 256GB / 12小時分 Part 並無損高速封裝...";
+        }
         NotifyStateChanged();
 
         var mergeProgress = new Progress<(int CurrentPart, int TotalParts, string Message)>(p =>
         {
-            job.StatusDetail = p.Message;
+            lock (_stateLock)
+            {
+                job.StatusDetail = p.Message;
+            }
             NotifyStateChanged();
         });
 
-        job.Parts = await _partAssembler.AssembleAllPartsAsync(
+        var assembledParts = await _partAssembler.AssembleAllPartsAsync(
             job, preset, jobSegmentDir, mergeProgress, ct).ConfigureAwait(false);
 
-        // 5. 完成後清理中繼切片快取以釋放硬碟空間
         if (job.CleanCacheOnComplete)
         {
             try
@@ -541,19 +641,20 @@ public sealed class JobQueueManager
                 if (Directory.Exists(jobRootCache))
                     Directory.Delete(jobRootCache, recursive: true);
             }
-            catch
-            {
-                // 忽略清理例外
-            }
+            catch { }
         }
 
-        job.CompletedAt = DateTime.Now;
-        job.Status = JobStatus.Completed;
-        job.StatusDetail = $"已完成！共輸出 {job.Parts.Count} 個箱子影片與 YouTube 時間導航說明檔" +
-                           (job.FailedItems > 0 ? $"（略過 {job.FailedItems} 個損毀檔）" : string.Empty);
+        lock (_stateLock)
+        {
+            job.Parts = assembledParts;
+            job.CompletedAt = DateTime.Now;
+            job.Status = JobStatus.Completed;
+            job.StatusDetail = $"已完成！共輸出 {job.Parts.Count} 個箱子影片與 YouTube 時間導航說明檔" +
+                               (job.FailedItems > 0 ? $"（略過 {job.FailedItems} 個損毀檔）" : string.Empty);
+        }
 
-        EmitLog($"任務「{job.Title}」全部製作完成！共產出 {job.Parts.Count} 個 Part，輸出目錄：{job.OutputFolderPath}");
-        await SaveQueueStateAsync().ConfigureAwait(false);
+        EmitLog($"任務「{job.Title}」全部製作完成！共產出 {assembledParts.Count} 個 Part，輸出目錄：{job.OutputFolderPath}");
+        await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
         NotifyStateChanged();
     }
 
@@ -562,6 +663,7 @@ public sealed class JobQueueManager
         foreach (MediaItem item in job.Items)
         {
             string expectedName = Path.ChangeExtension(item.SegmentFileName, preset.ContainerExtension);
+            item.SegmentFileName = expectedName;
             string fullSegPath = Path.Combine(jobSegmentDir, expectedName);
             if (item.Status == SegmentStatus.Completed)
             {

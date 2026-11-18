@@ -223,6 +223,34 @@ public static partial class PortableEnvironment
         }
     }
 
+    /// <summary>
+    /// 安全正規化目錄路徑：一般資料夾去除尾端斜線，但磁碟機根目錄（如 D:\）保留根斜線避免變為相對路徑
+    /// </summary>
+    public static string NormalizeDirectoryPath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        string? root = Path.GetPathRoot(full);
+        if (!string.IsNullOrEmpty(root) && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+        {
+            return full;
+        }
+        return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    /// <summary>
+    /// 從資料夾路徑擷取友善顯示名稱（若為 D:\ 磁碟根目錄則回傳 Disk_D）
+    /// </summary>
+    public static string ExtractFolderDisplayTitle(string path)
+    {
+        string norm = NormalizeDirectoryPath(path);
+        string name = Path.GetFileName(norm);
+        if (!string.IsNullOrWhiteSpace(name))
+            return name;
+
+        string driveLetter = norm.TrimEnd(':', Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return string.IsNullOrWhiteSpace(driveLetter) ? "YT8KBox" : $"Disk_{driveLetter}";
+    }
+
     public static bool IsAutoStartOnBootEnabled()
     {
         try

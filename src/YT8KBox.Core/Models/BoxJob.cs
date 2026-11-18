@@ -18,6 +18,7 @@ public sealed class PartResult
     public DateTime LatestCaptureTime { get; set; }
     public string YouTubeDescription { get; set; } = string.Empty;
     public int DescriptionCharCount => YouTubeDescription?.Length ?? 0;
+    public string DisplayLabel => TotalParts > 1 ? $"Part {PartNumber} / {TotalParts}" : "單卷完整箱 (Part 1)";
 }
 
 public enum JobStatus

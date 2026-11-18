@@ -45,26 +45,7 @@ public partial class MainWindow : Window
 
         if (dialog.ShowDialog(this) == true && dialog.FolderNames.Length > 0)
         {
-            _vm.SourceFolderPath = dialog.FolderNames[0];
-
-            // 若使用者一次框選了多個相簿資料夾，第 2 個以後自動幫使用者排入多工作佇列！
-            if (dialog.FolderNames.Length > 1)
-            {
-                for (int i = 1; i < dialog.FolderNames.Length; i++)
-                {
-                    string prev = _vm.SourceFolderPath;
-                    _vm.SourceFolderPath = dialog.FolderNames[i];
-                    _vm.AddJobFromInputs(startImmediately: false, out _);
-                    _vm.SourceFolderPath = prev;
-                }
-
-                MessageBox.Show(
-                    this,
-                    $"已選擇 {dialog.FolderNames.Length} 個資料夾！其餘 {dialog.FolderNames.Length - 1} 個資料夾已預先加入排隊佇列，確認第一個資料夾設定後點擊開始即可依序處理。",
-                    "多資料夾批次排入",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
-            }
+            HandleIncomingFolders(dialog.FolderNames);
         }
     }
 
@@ -112,10 +93,24 @@ public partial class MainWindow : Window
     private void BtnMoveDown_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobDown();
     private void BtnRetryJob_Click(object sender, RoutedEventArgs e) => _vm.RetrySelectedJob();
 
-    private void BtnRemoveJob_Click(object sender, RoutedEventArgs e)
+    private async void BtnRemoveJob_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm.SelectedJobRow == null) return;
-        _vm.RemoveSelectedJob();
+        var row = _vm.SelectedJobRow;
+        if (row == null) return;
+
+        if (row.IsActivelyRunning)
+        {
+            var confirm = MessageBox.Show(
+                this,
+                $"任務「{row.Title}」目前正在處理中，確定要取消並從佇列移除嗎？",
+                "確認移除執行中任務",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+        }
+
+        await _vm.RemoveSelectedJobAsync();
     }
 
     private void BtnCopyDescription_Click(object sender, RoutedEventArgs e)
@@ -164,10 +159,9 @@ public partial class MainWindow : Window
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0)
             return;
 
-        var folders = paths.Where(Directory.Exists).ToList();
+        var folders = paths.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (folders.Count == 0)
         {
-            // 若拖入的是某個照片/影片檔案，自動取其所在資料夾
             string? parentDir = Path.GetDirectoryName(paths[0]);
             if (!string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir))
             {
@@ -177,14 +171,47 @@ public partial class MainWindow : Window
 
         if (folders.Count > 0)
         {
-            _vm.SourceFolderPath = folders[0];
-            for (int i = 1; i < folders.Count; i++)
+            HandleIncomingFolders(folders);
+        }
+    }
+
+    private void HandleIncomingFolders(IReadOnlyList<string> folders)
+    {
+        if (folders.Count == 0)
+            return;
+
+        _vm.SourceFolderPath = folders[0];
+
+        if (folders.Count == 1)
+            return;
+
+        // 當使用者一次框選或拖放多個資料夾時，按 1..N 完整順序全部排入多工作佇列！
+        int enqueued = 0;
+        string lastError = string.Empty;
+        foreach (string folder in folders)
+        {
+            if (_vm.AddSpecificFolderJob(folder, startImmediately: false, out string err))
             {
-                string first = _vm.SourceFolderPath;
-                _vm.SourceFolderPath = folders[i];
-                _vm.AddJobFromInputs(startImmediately: false, out _);
-                _vm.SourceFolderPath = first;
+                enqueued++;
             }
+            else
+            {
+                lastError = err;
+            }
+        }
+
+        if (enqueued > 0)
+        {
+            MessageBox.Show(
+                this,
+                $"已依序將全部 {enqueued} 個資料夾加入排程佇列！\n點擊右側「▶ 開始 / 繼續佇列」即可批次處理。",
+                "多資料夾批次排入完成",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        else if (!string.IsNullOrEmpty(lastError))
+        {
+            MessageBox.Show(this, lastError, "批次排入提示", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 

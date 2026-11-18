@@ -35,6 +35,7 @@ public sealed class MediaItem
     public long SourceFileSizeBytes { get; set; }
 
     // 原始媒體屬性
+    public bool HasVideoStream { get; set; } = true;
     public int SourceWidth { get; set; }
     public int SourceHeight { get; set; }
     public int RotationDegrees { get; set; }

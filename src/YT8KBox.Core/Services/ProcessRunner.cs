@@ -6,7 +6,8 @@ namespace YT8KBox.Core.Services;
 public sealed record ProcessRunResult(int ExitCode, string StandardOutput, string StandardError, TimeSpan Elapsed);
 
 /// <summary>
-/// 高效能非同步子程序執行器：支援無視窗背景執行、UTF-8 輸出串流讀取、CancellationToken 即時終止整個程序樹（無殘留子程序）。
+/// 高效能非同步子程序執行器：支援無視窗背景執行、UTF-8 輸出串流完整排空讀取（防止非同步 Pipe 截斷）、
+/// 以及 CancellationToken 即時終止整個程序樹（無殘留子程序）。
 /// </summary>
 public static class ProcessRunner
 {
@@ -44,7 +45,7 @@ public static class ProcessRunner
             {
                 lock (stdoutBuilder)
                 {
-                    if (stdoutBuilder.Length < 512 * 1024)
+                    if (stdoutBuilder.Length < 1024 * 1024)
                         stdoutBuilder.AppendLine(e.Data);
                 }
             }
@@ -56,7 +57,7 @@ public static class ProcessRunner
             {
                 lock (stderrBuilder)
                 {
-                    if (stderrBuilder.Length < 512 * 1024)
+                    if (stderrBuilder.Length < 1024 * 1024)
                         stderrBuilder.AppendLine(e.Data);
                 }
             }
@@ -90,6 +91,8 @@ public static class ProcessRunner
         try
         {
             await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
+            // 關鍵：WaitForExitAsync 返回後呼叫無參數 WaitForExit()，確保非同步 OutputDataReceived / ErrorDataReceived 管線緩衝區 100% 讀取完畢！
+            process.WaitForExit();
         }
         catch (OperationCanceledException)
         {
@@ -97,15 +100,25 @@ public static class ProcessRunner
             if (cancellationToken.IsCancellationRequested)
                 throw;
 
+            string partialOut;
+            string partialErr;
+            lock (stdoutBuilder) { partialOut = stdoutBuilder.ToString(); }
+            lock (stderrBuilder) { partialErr = stderrBuilder.ToString(); }
+
             return new ProcessRunResult(
                 -999,
-                stdoutBuilder.ToString(),
-                stderrBuilder + "\n[Timeout] 處理程序執行逾時已強制終止。",
+                partialOut,
+                partialErr + "\n[Timeout] 處理程序執行逾時已強制終止。",
                 sw.Elapsed);
         }
 
         sw.Stop();
-        return new ProcessRunResult(process.ExitCode, stdoutBuilder.ToString(), stderrBuilder.ToString(), sw.Elapsed);
+        string finalOut;
+        string finalErr;
+        lock (stdoutBuilder) { finalOut = stdoutBuilder.ToString(); }
+        lock (stderrBuilder) { finalErr = stderrBuilder.ToString(); }
+
+        return new ProcessRunResult(process.ExitCode, finalOut, finalErr, sw.Elapsed);
     }
 
     private static void TryKillProcessTree(Process process)

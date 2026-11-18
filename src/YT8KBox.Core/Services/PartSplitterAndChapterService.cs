@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using YT8KBox.Core.Models;
 
@@ -5,10 +6,10 @@ namespace YT8KBox.Core.Services;
 
 /// <summary>
 /// 自動分 PART 封裝與 YouTube 5000 字內時間導航目錄產生服務：
-/// 1. 依據實際切片位元組大小與精確時長，自動在 YouTube 256 GB / 12 小時限制內切分多個 Part。
+/// 1. 依據實際切片位元組大小與精確時長（若遇單一超大容量切片自動二次無損切分），保證單一 Part 嚴格小於 YouTube 256 GB 與 12 小時限制。
 /// 2. 自動產生嚴格小於 5000 字元的 YouTube 說明欄時間導航目錄：
-///    若選擇的根目錄下包含子資料夾，則列出該 Part 涵蓋的子資料夾時間導航；
-///    若無子資料夾，則列出整個範圍的子檔案時間導航；若項目極多超過 5000 字，自動執行等距智慧濃縮。
+///    若選擇的根目錄下包含子資料夾，列出該 Part 涵蓋的子資料夾（若該 Part 僅單一子資料夾且有多個檔案，智慧附上內部項目時間軸）；
+///    若無子資料夾，列出整個範圍的子檔案時間導航；若項目極多超過 5000 字，自動執行二分搜尋等距濃縮。
 /// </summary>
 public sealed class PartSplitterAndChapterService
 {
@@ -29,8 +30,7 @@ public sealed class PartSplitterAndChapterService
         double maxPartDurationSeconds,
         long maxPartSizeBytes)
     {
-        // 硬性保護：絕不允許超過 YouTube 12 小時 (43200s) 與 256 GB (256 * 10^9 / GiB 安全邊界)
-        double effectiveMaxDuration = Math.Clamp(maxPartDurationSeconds, 5.0, 43140.0);
+        double effectiveMaxDuration = Math.Clamp(maxPartDurationSeconds, 2.0, 43140.0);
         long effectiveMaxBytes = Math.Clamp(maxPartSizeBytes, 1024L * 1024L, 254L * 1024L * 1024L * 1024L);
 
         var parts = new List<PlannedPart>();
@@ -43,8 +43,8 @@ public sealed class PartSplitterAndChapterService
             double itemDur = Math.Max(0.05, item.EncodedDurationSeconds);
             long itemBytes = Math.Max(1024L, item.EncodedSizeBytes);
 
-            // 預留 0.3% MP4/MOV 容器索引表 (moov atom) 額外開銷
-            long projectedBytes = (long)((currentBytes + itemBytes) * 1.003);
+            // 預留 0.4% MP4/MOV 容器索引表 (moov atom) 額外開銷
+            long projectedBytes = (long)((currentBytes + itemBytes) * 1.004);
 
             if (currentBucket.Count > 0 &&
                 (currentDur + itemDur > effectiveMaxDuration || projectedBytes > effectiveMaxBytes))
@@ -88,20 +88,25 @@ public sealed class PartSplitterAndChapterService
             throw new InvalidOperationException("沒有已完成的媒體切片可供封裝。");
         }
 
-        bool hasAnySubfoldersInRoot = completedItems.Any(x => !string.IsNullOrWhiteSpace(x.FirstLevelSubfolder));
-        var plannedParts = PlanParts(completedItems, job.MaxPartDurationSeconds, job.MaxPartSizeBytes);
+        long effectiveMaxBytes = Math.Clamp(job.MaxPartSizeBytes, 1024L * 1024L, 254L * 1024L * 1024L * 1024L);
+
+        // 若單一已轉碼切片實際體積超過 effectiveMaxBytes，自動以無損 Stream Copy 切分為符合容量上限的子切片
+        var sizeSafeItems = await SplitOversizedSingleSegmentsIfNeededAsync(
+            completedItems, preset, jobSegmentDir, effectiveMaxBytes, ct).ConfigureAwait(false);
+
+        bool hasAnySubfoldersInRoot = sizeSafeItems.Any(x => !string.IsNullOrWhiteSpace(x.FirstLevelSubfolder));
+        var plannedParts = PlanParts(sizeSafeItems, job.MaxPartDurationSeconds, effectiveMaxBytes);
         int totalParts = plannedParts.Count;
 
         Directory.CreateDirectory(job.OutputFolderPath);
-        string safeBaseName = SanitizeFileName(string.IsNullOrWhiteSpace(job.Title)
-            ? Path.GetFileName(job.SourceFolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-            : job.Title);
+        string rootFolderName = PortableEnvironment.ExtractFolderDisplayTitle(job.SourceFolderPath);
+        string safeBaseName = SanitizeFileName(string.IsNullOrWhiteSpace(job.Title) ? rootFolderName : job.Title);
         if (string.IsNullOrWhiteSpace(safeBaseName))
             safeBaseName = "YT8KBox_Archive";
 
-        string rootFolderName = Path.GetFileName(job.SourceFolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        if (string.IsNullOrWhiteSpace(rootFolderName))
-            rootFolderName = safeBaseName;
+        var sourcePathsSet = new HashSet<string>(
+            job.Items.Select(i => Path.GetFullPath(i.FullPath)),
+            StringComparer.OrdinalIgnoreCase);
 
         var results = new List<PartResult>(totalParts);
 
@@ -110,17 +115,24 @@ public sealed class PartSplitterAndChapterService
             ct.ThrowIfCancellationRequested();
 
             string partSuffix = totalParts > 1 ? $"_Part{plan.PartNumber:D2}" : string.Empty;
-            string videoFileName = $"{safeBaseName}_{ (preset.Is8K ? "8K" : $"{preset.Height}p") }箱{partSuffix}{preset.ContainerExtension}";
-            string descFileName = $"{safeBaseName}_{ (preset.Is8K ? "8K" : $"{preset.Height}p") }箱{partSuffix}_YouTube說明導航.txt";
+            string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
+            string videoFileName = $"{safeBaseName}_{boxTag}箱{partSuffix}{preset.ContainerExtension}";
+            string descFileName = $"{safeBaseName}_{boxTag}箱{partSuffix}_YouTube說明導航.txt";
 
             string finalVideoPath = Path.Combine(job.OutputFolderPath, videoFileName);
+            // 防呆：絕不覆蓋來源資料夾內可能同名的原始檔案
+            if (sourcePathsSet.Contains(Path.GetFullPath(finalVideoPath)))
+            {
+                videoFileName = $"{safeBaseName}_{boxTag}箱_{DateTime.Now:HHmmss}{partSuffix}{preset.ContainerExtension}";
+                finalVideoPath = Path.Combine(job.OutputFolderPath, videoFileName);
+            }
+
             string tempVideoPath = Path.Combine(job.OutputFolderPath, $".merging_{Guid.NewGuid():N}{preset.ContainerExtension}");
             string finalDescPath = Path.Combine(job.OutputFolderPath, descFileName);
             string concatListPath = Path.Combine(jobSegmentDir, $"concat_part_{plan.PartNumber:D2}.txt");
 
             progress?.Report((plan.PartNumber, totalParts, $"正在無損封裝第 {plan.PartNumber}/{totalParts} 部箱子 ({plan.Items.Count} 個項目)..."));
 
-            // 建立 UTF-8 without BOM 的 FFmpeg concat 清單（因位於 jobSegmentDir 同目錄，直接引用乾淨檔名避免任何特殊字元問題）
             var concatSb = new StringBuilder();
             foreach (MediaItem seg in plan.Items)
             {
@@ -137,10 +149,16 @@ public sealed class PartSplitterAndChapterService
                     "-f", "concat",
                     "-safe", "0",
                     "-i", concatListPath,
-                    "-c", "copy",
-                    "-movflags", "+faststart",
-                    tempVideoPath
+                    "-c", "copy"
                 };
+
+                if (preset.ContainerExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                    preset.ContainerExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase))
+                {
+                    mergeArgs.AddRange(["-movflags", "+faststart"]);
+                }
+
+                mergeArgs.Add(tempVideoPath);
 
                 var mergeRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, mergeArgs, ct)
                     .ConfigureAwait(false);
@@ -149,7 +167,18 @@ public sealed class PartSplitterAndChapterService
                     throw new InvalidOperationException($"Part {plan.PartNumber} 無損封裝失敗：{mergeRes.StandardError}");
                 }
 
-                File.Move(tempVideoPath, finalVideoPath, overwrite: true);
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(tempVideoPath, finalVideoPath, overwrite: true);
+                        break;
+                    }
+                    catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+                    {
+                        await Task.Delay(25 * (attempt + 1), ct).ConfigureAwait(false);
+                    }
+                }
             }
             finally
             {
@@ -157,6 +186,13 @@ public sealed class PartSplitterAndChapterService
                 {
                     try { File.Delete(tempVideoPath); } catch { }
                 }
+            }
+
+            double actualMergedDur = await SegmentTranscoderService.ProbeDurationSecondsAsync(finalVideoPath, ct)
+                .ConfigureAwait(false);
+            if (actualMergedDur <= 0.05)
+            {
+                actualMergedDur = plan.TotalDurationSeconds;
             }
 
             string ytDescription = GenerateYouTubeDescription(
@@ -177,7 +213,7 @@ public sealed class PartSplitterAndChapterService
                 VideoOutputPath = finalVideoPath,
                 DescriptionOutputPath = finalDescPath,
                 FileSizeBytes = outFi.Length,
-                TotalDurationSeconds = plan.TotalDurationSeconds,
+                TotalDurationSeconds = actualMergedDur,
                 ItemCount = plan.Items.Count,
                 FirstItemIndex = plan.Items[0].Index,
                 LastItemIndex = plan.Items[^1].Index,
@@ -188,6 +224,86 @@ public sealed class PartSplitterAndChapterService
         }
 
         return results;
+    }
+
+    private static async Task<List<MediaItem>> SplitOversizedSingleSegmentsIfNeededAsync(
+        List<MediaItem> items,
+        QualityPreset preset,
+        string jobSegmentDir,
+        long effectiveMaxBytes,
+        CancellationToken ct)
+    {
+        long safeSingleLimit = (long)(effectiveMaxBytes * 0.98);
+        var output = new List<MediaItem>(items.Count);
+
+        foreach (MediaItem item in items)
+        {
+            if (item.EncodedSizeBytes <= safeSingleLimit || item.EncodedDurationSeconds < 2.0)
+            {
+                output.Add(item);
+                continue;
+            }
+
+            // 計算需切成幾段才保證每段小於 safeSingleLimit
+            int chunks = Math.Max(2, (int)Math.Ceiling((double)item.EncodedSizeBytes / (safeSingleLimit * 0.90)));
+            double chunkDuration = Math.Max(1.0, item.EncodedDurationSeconds / chunks);
+            string srcSegPath = Path.Combine(jobSegmentDir, item.SegmentFileName);
+
+            double offset = 0.0;
+            int chunkIdx = 1;
+            while (offset < item.EncodedDurationSeconds - 0.2)
+            {
+                double len = Math.Min(chunkDuration, item.EncodedDurationSeconds - offset);
+                string subSegName = $"seg_{item.Index:D6}_sub{chunkIdx:D2}{preset.ContainerExtension}";
+                string subSegPath = Path.Combine(jobSegmentDir, subSegName);
+
+                var splitArgs = new List<string>
+                {
+                    "-y", "-hide_banner", "-loglevel", "error",
+                    "-ss", offset.ToString("F3", CultureInfo.InvariantCulture),
+                    "-t", len.ToString("F3", CultureInfo.InvariantCulture),
+                    "-i", srcSegPath,
+                    "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
+                    subSegPath
+                };
+
+                var res = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, splitArgs, ct).ConfigureAwait(false);
+                if (res.ExitCode != 0 || !File.Exists(subSegPath))
+                {
+                    output.Add(item);
+                    break;
+                }
+
+                double subDur = await SegmentTranscoderService.ProbeDurationSecondsAsync(subSegPath, ct).ConfigureAwait(false);
+                if (subDur <= 0.05) subDur = len;
+
+                output.Add(new MediaItem
+                {
+                    Index = item.Index,
+                    FullPath = item.FullPath,
+                    RelativePath = item.RelativePath,
+                    FileName = $"{Path.GetFileNameWithoutExtension(item.FileName)} [切段{chunkIdx}]{Path.GetExtension(item.FileName)}",
+                    FirstLevelSubfolder = item.FirstLevelSubfolder,
+                    Kind = item.Kind,
+                    CaptureTime = item.CaptureTime.AddSeconds(offset),
+                    TimeSource = item.TimeSource,
+                    SourceFileSizeBytes = item.SourceFileSizeBytes,
+                    HasVideoStream = item.HasVideoStream,
+                    SourceWidth = item.SourceWidth,
+                    SourceHeight = item.SourceHeight,
+                    SegmentFileName = subSegName,
+                    Status = SegmentStatus.Completed,
+                    EncodedSizeBytes = new FileInfo(subSegPath).Length,
+                    EncodedDurationSeconds = subDur
+                });
+
+                offset += len;
+                chunkIdx++;
+            }
+        }
+
+        return output;
     }
 
     /// <summary>
@@ -218,27 +334,20 @@ public sealed class PartSplitterAndChapterService
         string summaryLine =
             $"時間範圍：{minDate:yyyy-MM-dd HH:mm} ～ {maxDate:yyyy-MM-dd HH:mm} ｜ 收錄：{photoCount} 張照片、{videoCount} 部影片";
 
-        string navTypeTitle = useSubfolderMode
-            ? "時間導航目錄（子資料夾）："
-            : "時間導航目錄（檔案清單）：";
+        var rawEntries = BuildRawNavigationEntries(partItems, rootFolderDisplayName, useSubfolderMode, out string navTypeTitle);
 
-        var rawEntries = BuildRawNavigationEntries(partItems, rootFolderDisplayName, useSubfolderMode);
-
-        // 先嘗試完整輸出不裁減
         string fullCandidate = ComposeDescriptionText(partHeader, summaryLine, navTypeTitle, rawEntries, forceHourFormat, maxLabelLength: 120, omittedNote: null);
         if (fullCandidate.Length <= SafeMaxDescriptionChars)
         {
             return EnsureUnderHardLimit(fullCandidate);
         }
 
-        // 第一階壓縮：縮短超長單行標題至 46 字元
         string trimmedCandidate = ComposeDescriptionText(partHeader, summaryLine, navTypeTitle, rawEntries, forceHourFormat, maxLabelLength: 46, omittedNote: null);
         if (trimmedCandidate.Length <= SafeMaxDescriptionChars)
         {
             return EnsureUnderHardLimit(trimmedCandidate);
         }
 
-        // 第二階壓縮：項目數量龐大（例如上千個子檔案），使用二分搜尋找出可塞入 5000 字內的最大導航密度並等距抽樣（強制保留 00:00 首筆）
         int low = 1;
         int high = rawEntries.Count;
         string bestFit = ComposeDescriptionText(
@@ -272,7 +381,8 @@ public sealed class PartSplitterAndChapterService
     private static List<NavEntry> BuildRawNavigationEntries(
         IReadOnlyList<MediaItem> partItems,
         string rootFolderDisplayName,
-        bool useSubfolderMode)
+        bool useSubfolderMode,
+        out string navTypeTitle)
     {
         var entries = new List<NavEntry>();
         double currentOffset = 0.0;
@@ -293,7 +403,7 @@ public sealed class PartSplitterAndChapterService
                 if (currentFolder == null)
                 {
                     currentFolder = folderLabel;
-                    folderStartOffset = 0.0; // YouTube 規定首個時間戳必須是 00:00
+                    folderStartOffset = 0.0;
                     countInGroup = 1;
                 }
                 else if (!string.Equals(currentFolder, folderLabel, StringComparison.OrdinalIgnoreCase))
@@ -315,19 +425,41 @@ public sealed class PartSplitterAndChapterService
             {
                 entries.Add(new NavEntry(folderStartOffset, currentFolder, countInGroup));
             }
-        }
-        else
-        {
-            for (int i = 0; i < partItems.Count; i++)
+
+            // 智慧補強：若本 Part（例如跨卷 Part 2 或單一子資料夾）僅涵蓋唯一 1 個子資料夾且內含 >= 2 個檔案，
+            // 首筆標註子資料夾名稱與首檔，後續展開該 Part 內項目時間導航，避免整支 Part 只有單一 00:00 點位！
+            if (entries.Count == 1 && partItems.Count >= 2)
             {
-                MediaItem item = partItems[i];
-                double startSec = i == 0 ? 0.0 : currentOffset;
-                string tag = item.Kind == MediaKind.Video ? $"[影片] {item.FileName}" : item.FileName;
-                entries.Add(new NavEntry(startSec, tag, 1));
-                currentOffset += Math.Max(0.05, item.EncodedDurationSeconds);
+                string singleFolderName = entries[0].Label;
+                entries.Clear();
+                currentOffset = 0.0;
+                for (int i = 0; i < partItems.Count; i++)
+                {
+                    MediaItem item = partItems[i];
+                    double startSec = i == 0 ? 0.0 : currentOffset;
+                    string itemTag = item.Kind == MediaKind.Video ? $"[影片] {item.FileName}" : item.FileName;
+                    string label = i == 0 ? $"{singleFolderName} / {itemTag}" : itemTag;
+                    entries.Add(new NavEntry(startSec, label, 1));
+                    currentOffset += Math.Max(0.05, item.EncodedDurationSeconds);
+                }
+                navTypeTitle = $"時間導航目錄（{SanitizeYouTubeText(singleFolderName)}）：";
+                return entries;
             }
+
+            navTypeTitle = "時間導航目錄（子資料夾）：";
+            return entries;
         }
 
+        for (int i = 0; i < partItems.Count; i++)
+        {
+            MediaItem item = partItems[i];
+            double startSec = i == 0 ? 0.0 : currentOffset;
+            string tag = item.Kind == MediaKind.Video ? $"[影片] {item.FileName}" : item.FileName;
+            entries.Add(new NavEntry(startSec, tag, 1));
+            currentOffset += Math.Max(0.05, item.EncodedDurationSeconds);
+        }
+
+        navTypeTitle = "時間導航目錄（檔案清單）：";
         return entries;
     }
 
@@ -381,7 +513,6 @@ public sealed class PartSplitterAndChapterService
         {
             NavEntry entry = entries[i];
             int sec = i == 0 ? 0 : (int)Math.Floor(entry.StartSeconds);
-            // 確保時間戳單調非遞減
             if (sec < lastWholeSecond)
                 sec = lastWholeSecond;
             lastWholeSecond = sec;
@@ -417,9 +548,6 @@ public sealed class PartSplitterAndChapterService
         return $"{minutes:D2}:{seconds:D2}";
     }
 
-    /// <summary>
-    /// 淨化 YouTube 說明欄禁止的尖括號 '<' 與 '>'（YouTube Studio 遇到半形尖括號會直接拒絕儲存說明！）
-    /// </summary>
     public static string SanitizeYouTubeText(string? input)
     {
         if (string.IsNullOrWhiteSpace(input))
@@ -452,12 +580,14 @@ public sealed class PartSplitterAndChapterService
         if (text.Length <= YouTubeHardLimitChars)
             return text;
 
-        // 切齊在最後一個完整換行處，絕不切斷半個時間戳或 Surrogate Pair
         int cut = text.LastIndexOf('\n', YouTubeHardLimitChars - 1);
         if (cut > 0)
             return text[..cut].TrimEnd();
 
-        return text[..(YouTubeHardLimitChars - 2)];
+        int safeLen = YouTubeHardLimitChars - 2;
+        if (char.IsHighSurrogate(text[safeLen - 1]))
+            safeLen--;
+        return text[..safeLen];
     }
 
     private static string SanitizeFileName(string name)

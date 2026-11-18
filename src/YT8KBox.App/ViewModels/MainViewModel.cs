@@ -34,6 +34,7 @@ public sealed class JobRowViewModel : INotifyPropertyChanged
         ? $"{Model.CompletedItems} / {Model.TotalItems} ({Model.ProgressPercent:F1}%)"
         : "尚未掃描";
     public string StatusDetail => Model.StatusDetail;
+    public bool IsActivelyRunning => Model.Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging;
 
     public string StatusBadgeText => Model.Status switch
     {
@@ -65,6 +66,7 @@ public sealed class JobRowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(StatusDetail));
         OnPropertyChanged(nameof(StatusBadgeText));
         OnPropertyChanged(nameof(StatusBadgeColor));
+        OnPropertyChanged(nameof(IsActivelyRunning));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -76,13 +78,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
 {
     private readonly HardwareAcceleratorService _hwService = new();
     private readonly JobQueueManager _queueManager;
+    private int _uiRefreshPending;
 
     public IReadOnlyList<QualityPreset> QualityPresets => QualityPreset.AllPresets;
     public ObservableCollection<EncoderChoiceOption> EncoderOptions { get; } = [];
     public ObservableCollection<JobRowViewModel> JobRows { get; } = [];
     public ObservableCollection<PartResult> SelectedJobParts { get; } = [];
 
-    private QualityPreset _selectedPreset = QualityPreset.Default; // 預設自動選中第 1 項最高畫質
+    private QualityPreset _selectedPreset = QualityPreset.Default; // 開啟預設自動選擇最高畫質選項
     public QualityPreset SelectedPreset
     {
         get => _selectedPreset;
@@ -109,6 +112,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
             {
                 _selectedEncoderOption = value;
                 OnPropertyChanged();
+                if (value != null)
+                {
+                    _queueManager.Settings.PreferredEncoderId = value.Id;
+                    _queueManager.SaveSettings();
+                }
             }
         }
     }
@@ -124,16 +132,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _sourceFolderPath = value;
                 OnPropertyChanged();
 
-                // 若輸出路徑尚未填寫，智慧帶入來源資料夾同層的 YT8KBox_Output
                 if (string.IsNullOrWhiteSpace(OutputFolderPath) && !string.IsNullOrWhiteSpace(value))
                 {
                     try
                     {
-                        string? parent = Path.GetDirectoryName(value.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                        if (!string.IsNullOrWhiteSpace(parent))
-                        {
-                            OutputFolderPath = Path.Combine(parent, "YT8KBox_Output");
-                        }
+                        string norm = PortableEnvironment.NormalizeDirectoryPath(value);
+                        string? parent = Path.GetDirectoryName(norm);
+                        OutputFolderPath = !string.IsNullOrWhiteSpace(parent)
+                            ? Path.Combine(parent, "YT8KBox_Output")
+                            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "YT8KBox_Output");
                     }
                     catch { }
                 }
@@ -302,7 +309,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             double sizeMb = SelectedPart.FileSizeBytes / (1024.0 * 1024.0);
             string sizeStr = sizeMb >= 1024.0 ? $"{sizeMb / 1024.0:F2} GB" : $"{sizeMb:F1} MB";
             TimeSpan ts = TimeSpan.FromSeconds(SelectedPart.TotalDurationSeconds);
-            return $"Part {SelectedPart.PartNumber}/{SelectedPart.TotalParts} ｜ 檔案大小：{sizeStr} ｜ 影片總長：{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2} ｜ 說明字數：{SelectedPart.DescriptionCharCount} / 5000 字";
+            return $"{SelectedPart.DisplayLabel} ｜ 檔案大小：{sizeStr} ｜ 影片總長：{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2} ｜ 說明字數：{SelectedPart.DescriptionCharCount} / 5000 字";
         }
     }
 
@@ -336,7 +343,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Id = "auto",
             DisplayLabel = "⚡ 自動最佳晶片硬體加速（優先 Intel / NVIDIA / AMD，不支援則自動 CPU 軟編）"
         });
-        SelectedEncoderOption = EncoderOptions[0];
+        _selectedEncoderOption = EncoderOptions[0];
     }
 
     public async Task InitializeAsync(bool launchedFromWindowsStartup)
@@ -346,28 +353,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _autoResumeOnStartup = _queueManager.Settings.AutoResumeQueueOnStartup;
         _cleanCacheOnComplete = _queueManager.Settings.CleanSegmentCacheAfterMerge;
         _autoStartWindowsLogin = PortableEnvironment.IsAutoStartOnBootEnabled();
-        if (!string.IsNullOrWhiteSpace(_queueManager.Settings.DefaultOutputRoot))
-        {
-            OutputFolderPath = _queueManager.Settings.DefaultOutputRoot;
-        }
-        else
-        {
-            OutputFolderPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
-                "YT8KBox_Output");
-        }
+        _photoDurationText = Math.Clamp(_queueManager.Settings.DefaultPhotoDurationSeconds, 0.5, 600.0)
+            .ToString("0.#", CultureInfo.InvariantCulture);
+
+        OutputFolderPath = !string.IsNullOrWhiteSpace(_queueManager.Settings.DefaultOutputRoot)
+            ? _queueManager.Settings.DefaultOutputRoot
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "YT8KBox_Output");
 
         OnPropertyChanged(nameof(AutoResumeOnStartup));
         OnPropertyChanged(nameof(CleanCacheOnComplete));
         OnPropertyChanged(nameof(AutoStartWindowsLogin));
+        OnPropertyChanged(nameof(PhotoDurationText));
 
         SyncJobRowsFromManager();
 
         await RefreshHardwareCapabilitiesAsync(forceReprobe: false);
 
-        // 若上次關機有未完成的佇列工作，且開啟了自動接續，自動恢復執行！
-        bool hasUnfinished = _queueManager.Jobs.Any(j => j.Status is JobStatus.Paused or JobStatus.Pending);
-        if (hasUnfinished && (launchedFromWindowsStartup || AutoResumeOnStartup))
+        // 若上次並非使用者手動按下暫停，且存在未完成的佇列工作，則開機自動接續！
+        var snapshot = _queueManager.GetJobsSnapshot();
+        bool hasUnfinished = snapshot.Any(j => j.Status is JobStatus.Paused or JobStatus.Pending);
+        if (hasUnfinished && !_queueManager.Settings.WasManuallyPaused && (launchedFromWindowsStartup || AutoResumeOnStartup))
         {
             OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] 偵測到上次未完成的工作佇列，已自動啟動斷點接續！");
             _queueManager.StartOrResumeQueue();
@@ -389,7 +394,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
             HardwareBadgeText = $"{summary.CpuName} ｜ {gpuLabel} ｜ {accelMode}";
 
-            string prevId = SelectedEncoderOption?.Id ?? "auto";
+            string preferredId = !string.IsNullOrWhiteSpace(_queueManager.Settings.PreferredEncoderId)
+                ? _queueManager.Settings.PreferredEncoderId
+                : (_selectedEncoderOption?.Id ?? "auto");
+
             EncoderOptions.Clear();
             EncoderOptions.Add(new EncoderChoiceOption
             {
@@ -406,7 +414,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 });
             }
 
-            SelectedEncoderOption = EncoderOptions.FirstOrDefault(x => x.Id == prevId) ?? EncoderOptions[0];
+            _selectedEncoderOption = EncoderOptions.FirstOrDefault(x => x.Id == preferredId) ?? EncoderOptions[0];
+            OnPropertyChanged(nameof(SelectedEncoderOption));
             OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] 硬體探測完成：{HardwareBadgeText}");
         }
         catch (Exception ex)
@@ -415,15 +424,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    public bool AddJobFromInputs(bool startImmediately, out string validationError)
+    public bool TryValidateSettings(out double photoSec, out double maxDurSec, out long maxBytes, out string validationError)
     {
+        photoSec = 4.0;
+        maxDurSec = 43080.0;
+        maxBytes = 252L * 1024L * 1024L * 1024L;
         validationError = string.Empty;
-
-        if (string.IsNullOrWhiteSpace(SourceFolderPath) || !Directory.Exists(SourceFolderPath))
-        {
-            validationError = "請先選擇有效的照片/影片來源資料夾！";
-            return false;
-        }
 
         if (string.IsNullOrWhiteSpace(OutputFolderPath))
         {
@@ -431,35 +437,57 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return false;
         }
 
-        if (!double.TryParse(PhotoDurationText, NumberStyles.Float, CultureInfo.InvariantCulture, out double photoSec) ||
+        string normalizedPhoto = PhotoDurationText.Trim().Replace('，', '.').Replace(',', '.');
+        if (!double.TryParse(normalizedPhoto, NumberStyles.Float, CultureInfo.InvariantCulture, out photoSec) ||
             photoSec < 0.5 || photoSec > 600)
         {
             validationError = "每張照片展示秒數請輸入 0.5 ～ 600 之間的數值。";
             return false;
         }
 
-        if (!double.TryParse(MaxPartHoursText, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxHours) ||
+        string normalizedHours = MaxPartHoursText.Trim().Replace('，', '.').Replace(',', '.');
+        if (!double.TryParse(normalizedHours, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxHours) ||
             maxHours <= 0.01 || maxHours > 12.0)
         {
             validationError = "單一 Part 時長上限必須大於 0 且不可超過 YouTube 12 小時限制。";
             return false;
         }
 
-        if (!double.TryParse(MaxPartGbText, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxGb) ||
+        string normalizedGb = MaxPartGbText.Trim().Replace('，', '.').Replace(',', '.');
+        if (!double.TryParse(normalizedGb, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxGb) ||
             maxGb <= 0.05 || maxGb > 255.5)
         {
             validationError = "單一 Part 容量上限必須大於 0.05 GB 且不可超過 YouTube 256 GB 限制。";
             return false;
         }
 
+        maxDurSec = Math.Min(43140.0, maxHours * 3600.0);
+        maxBytes = (long)(maxGb * 1024.0 * 1024.0 * 1024.0);
+        return true;
+    }
+
+    public bool AddJobFromInputs(bool startImmediately, out string validationError) =>
+        AddSpecificFolderJob(SourceFolderPath, startImmediately, out validationError);
+
+    public bool AddSpecificFolderJob(string folderPath, bool startImmediately, out string validationError)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        {
+            validationError = "請先選擇有效的照片/影片來源資料夾！";
+            return false;
+        }
+
+        if (!TryValidateSettings(out double photoSec, out double maxDurSec, out long maxBytes, out validationError))
+        {
+            return false;
+        }
+
         _queueManager.Settings.DefaultOutputRoot = OutputFolderPath;
+        _queueManager.Settings.DefaultPhotoDurationSeconds = photoSec;
         _queueManager.SaveSettings();
 
-        double maxDurSec = Math.Min(43140.0, maxHours * 3600.0);
-        long maxBytes = (long)(maxGb * 1024.0 * 1024.0 * 1024.0);
-
         BoxJob created = _queueManager.EnqueueNewJob(
-            sourceFolder: SourceFolderPath,
+            sourceFolder: folderPath,
             outputFolder: OutputFolderPath,
             qualityPresetId: SelectedPreset.Id,
             preferredEncoderId: SelectedEncoderOption?.Id ?? "auto",
@@ -480,7 +508,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     }
 
     public void StartOrResumeQueue() => _queueManager.StartOrResumeQueue();
-    public Task PauseQueueAsync() => _queueManager.PauseQueueAsync();
+    public Task PauseQueueAsync() => _queueManager.PauseQueueAsync(isShutdownAutoPause: false);
 
     public void MoveSelectedJobUp()
     {
@@ -500,11 +528,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _queueManager.RetryFailedJob(SelectedJobRow.JobId);
     }
 
-    public void RemoveSelectedJob()
+    public async Task RemoveSelectedJobAsync()
     {
         if (SelectedJobRow == null) return;
         string id = SelectedJobRow.JobId;
-        _queueManager.RemoveJob(id, deleteCache: true);
+        await _queueManager.RemoveJobAsync(id, deleteCache: true);
     }
 
     public void OpenSelectedOutputFolder()
@@ -540,18 +568,23 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         if (_queueManager.IsRunning)
         {
-            await _queueManager.PauseQueueAsync();
+            // 關閉視窗或關機時的自動暫停不標記 WasManuallyPaused，以便下次開機自動接續！
+            await _queueManager.PauseQueueAsync(isShutdownAutoPause: true);
         }
         else
         {
-            await _queueManager.SaveQueueStateAsync();
+            await _queueManager.SaveQueueStateAsync(throttled: false);
         }
     }
 
     private void OnQueueManagerStateChanged()
     {
+        if (Interlocked.Exchange(ref _uiRefreshPending, 1) == 1)
+            return;
+
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
+            Interlocked.Exchange(ref _uiRefreshPending, 0);
             SyncJobRowsFromManager();
             RefreshSelectedJobParts();
             OnPropertyChanged(nameof(IsQueueRunning));
@@ -575,9 +608,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private void SyncJobRowsFromManager()
     {
         string? prevSelectedId = SelectedJobRow?.JobId;
-        var modelList = _queueManager.Jobs.ToList();
+        var modelList = _queueManager.GetJobsSnapshot();
 
-        // 若筆數與順序一致，原地更新屬性以獲得極致滑順 UI 效能與保留焦點
         if (JobRows.Count == modelList.Count &&
             JobRows.Select(r => r.JobId).SequenceEqual(modelList.Select(m => m.JobId)))
         {
