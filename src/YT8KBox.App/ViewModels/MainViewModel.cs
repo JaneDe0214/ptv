@@ -60,6 +60,7 @@ public sealed class JobRowViewModel : INotifyPropertyChanged
     public void Refresh()
     {
         OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(SourceFolder));
         OnPropertyChanged(nameof(PresetSummary));
         OnPropertyChanged(nameof(ProgressPercent));
         OnPropertyChanged(nameof(ProgressLabel));
@@ -79,6 +80,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private readonly HardwareAcceleratorService _hwService = new();
     private readonly JobQueueManager _queueManager;
     private int _uiRefreshPending;
+    private bool _isOutputFolderUserModified;
+    private bool _suppressOutputUserModifiedFlag;
+    private bool _isProbingHardware;
 
     public IReadOnlyList<QualityPreset> QualityPresets => QualityPreset.AllPresets;
     public ObservableCollection<EncoderChoiceOption> EncoderOptions { get; } = [];
@@ -112,6 +116,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             {
                 _selectedEncoderOption = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(SelectedEncoderTooltip));
                 if (value != null)
                 {
                     _queueManager.Settings.PreferredEncoderId = value.Id;
@@ -120,6 +125,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             }
         }
     }
+
+    public string SelectedEncoderTooltip => SelectedEncoderOption?.DisplayLabel ?? string.Empty;
 
     private string _sourceFolderPath = string.Empty;
     public string SourceFolderPath
@@ -132,17 +139,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _sourceFolderPath = value;
                 OnPropertyChanged();
 
-                if (string.IsNullOrWhiteSpace(OutputFolderPath) && !string.IsNullOrWhiteSpace(value))
+                // 智慧輸出磁碟對齊：當使用者尚未手動指定自訂輸出路徑，且選取了真實存在的來源資料夾（例如 E:\Photos\Trip），
+                // 自動將預設輸出切換至同一顆硬碟的 E:\Photos\YT8KBox_Output，防止 250GB 8K 輸出塞爆 C 槽系統碟！
+                if ((!_isOutputFolderUserModified || string.IsNullOrWhiteSpace(OutputFolderPath)) &&
+                    !string.IsNullOrWhiteSpace(value))
                 {
-                    try
-                    {
-                        string norm = PortableEnvironment.NormalizeDirectoryPath(value);
-                        string? parent = Path.GetDirectoryName(norm);
-                        OutputFolderPath = !string.IsNullOrWhiteSpace(parent)
-                            ? Path.Combine(parent, "YT8KBox_Output")
-                            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "YT8KBox_Output");
-                    }
-                    catch { }
+                    TryAutoDeriveOutputFolderFromSource(value);
                 }
             }
         }
@@ -157,8 +159,51 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (_outputFolderPath != value)
             {
                 _outputFolderPath = value;
+                if (!_suppressOutputUserModifiedFlag)
+                {
+                    _isOutputFolderUserModified = !string.IsNullOrWhiteSpace(value);
+                }
                 OnPropertyChanged();
             }
+        }
+    }
+
+    private void SetOutputFolderAuto(string path)
+    {
+        _suppressOutputUserModifiedFlag = true;
+        try
+        {
+            OutputFolderPath = path;
+        }
+        finally
+        {
+            _suppressOutputUserModifiedFlag = false;
+        }
+    }
+
+    private void TryAutoDeriveOutputFolderFromSource(string sourceCandidate)
+    {
+        try
+        {
+            string clean = PortableEnvironment.StripExtendedPrefix(sourceCandidate);
+            if (!Directory.Exists(PortableEnvironment.ToExtendedSyntaxPath(clean)))
+                return;
+
+            string norm = PortableEnvironment.NormalizeDirectoryPath(clean);
+            string? parent = Path.GetDirectoryName(norm);
+            if (!string.IsNullOrWhiteSpace(parent))
+            {
+                SetOutputFolderAuto(Path.Combine(parent, "YT8KBox_Output"));
+            }
+            else
+            {
+                // 若使用者選取整個 D:\ 磁碟根目錄，預設輸出至 D:\YT8KBox_Output（scanner 會自動排除此輸出資料夾）
+                SetOutputFolderAuto(Path.Combine(norm, "YT8KBox_Output"));
+            }
+        }
+        catch
+        {
+            // Ignore partial typing
         }
     }
 
@@ -176,7 +221,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private string _maxPartHoursText = "11.96";
+    private string _maxPartHoursText = "11.9";
     public string MaxPartHoursText
     {
         get => _maxPartHoursText;
@@ -190,7 +235,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private string _maxPartGbText = "252";
+    private string _maxPartGbText = "250";
     public string MaxPartGbText
     {
         get => _maxPartGbText;
@@ -250,6 +295,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public bool CanReprobeHardware => !_isProbingHardware;
+
     private JobRowViewModel? _selectedJobRow;
     public JobRowViewModel? SelectedJobRow
     {
@@ -261,6 +308,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _selectedJobRow = value;
                 OnPropertyChanged();
                 RefreshSelectedJobParts();
+                NotifyCommandStatesChanged();
             }
         }
     }
@@ -277,9 +325,47 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SelectedPartSummary));
                 OnPropertyChanged(nameof(SelectedPartDescription));
+                OnPropertyChanged(nameof(HasSelectedPart));
             }
         }
     }
+
+    public bool HasSelectedJobParts => SelectedJobParts.Count > 0;
+    public bool HasSelectedPart => SelectedPart != null;
+    public Visibility EmptyQueueVisibility => JobRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public bool CanStartQueue =>
+        !IsQueueRunning &&
+        JobRows.Any(r => r.Model.Status is JobStatus.Pending or JobStatus.Paused);
+
+    public bool CanPauseQueue => IsQueueRunning;
+
+    public bool CanMoveUp
+    {
+        get
+        {
+            if (SelectedJobRow == null || SelectedJobRow.IsActivelyRunning) return false;
+            int idx = JobRows.IndexOf(SelectedJobRow);
+            return idx > 0 && !JobRows[idx - 1].IsActivelyRunning;
+        }
+    }
+
+    public bool CanMoveDown
+    {
+        get
+        {
+            if (SelectedJobRow == null || SelectedJobRow.IsActivelyRunning) return false;
+            int idx = JobRows.IndexOf(SelectedJobRow);
+            return idx >= 0 && idx < JobRows.Count - 1 && !JobRows[idx + 1].IsActivelyRunning;
+        }
+    }
+
+    public bool CanRetryJob =>
+        SelectedJobRow != null &&
+        !SelectedJobRow.IsActivelyRunning &&
+        (SelectedJobRow.Model.Status == JobStatus.Failed || SelectedJobRow.Model.FailedItems > 0);
+
+    public bool CanRemoveJob => SelectedJobRow != null;
 
     public string SelectedPartSummary
     {
@@ -288,10 +374,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (SelectedPart == null)
                 return "完成任務後，此處將顯示各 Part 影片資訊與 5,000 字內 YouTube 時間導航說明目錄。";
 
+            double decimalGb = SelectedPart.FileSizeBytes / 1_000_000_000.0;
+            double binaryGib = SelectedPart.FileSizeBytes / (1024.0 * 1024.0 * 1024.0);
             double sizeMb = SelectedPart.FileSizeBytes / (1024.0 * 1024.0);
-            string sizeStr = sizeMb >= 1024.0 ? $"{sizeMb / 1024.0:F2} GB" : $"{sizeMb:F1} MB";
+            string sizeStr = decimalGb >= 1.0
+                ? $"{decimalGb:F2} GB ({binaryGib:F2} GiB)"
+                : $"{sizeMb:F1} MB";
+
             TimeSpan ts = TimeSpan.FromSeconds(SelectedPart.TotalDurationSeconds);
-            return $"{SelectedPart.DisplayLabel} ｜ 檔案大小：{sizeStr} ｜ 影片總長：{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2} ｜ 說明字數：{SelectedPart.DescriptionCharCount} / 5000 字";
+            return $"{SelectedPart.DisplayLabel} ｜ 容量：{sizeStr} ｜ 總長：{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2} ｜ 說明：{SelectedPart.DescriptionCharCount} / 5000 字";
         }
     }
 
@@ -336,16 +427,35 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _cleanCacheOnComplete = _queueManager.Settings.CleanSegmentCacheAfterMerge;
         _photoDurationText = Math.Clamp(_queueManager.Settings.DefaultPhotoDurationSeconds, 0.5, 600.0)
             .ToString("0.#", CultureInfo.InvariantCulture);
+        _maxPartHoursText = Math.Clamp(_queueManager.Settings.DefaultMaxPartHours, 0.1, 11.92)
+            .ToString("0.##", CultureInfo.InvariantCulture);
+        _maxPartGbText = Math.Clamp(_queueManager.Settings.DefaultMaxPartGb, 0.1, 254.0)
+            .ToString("0.#", CultureInfo.InvariantCulture);
 
-        OutputFolderPath = !string.IsNullOrWhiteSpace(_queueManager.Settings.DefaultOutputRoot)
-            ? _queueManager.Settings.DefaultOutputRoot
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "YT8KBox_Output");
+        if (!string.IsNullOrWhiteSpace(_queueManager.Settings.DefaultOutputRoot))
+        {
+            OutputFolderPath = _queueManager.Settings.DefaultOutputRoot;
+            _isOutputFolderUserModified = false; // 允許使用者選取其他硬碟來源資料夾時智慧切換至同硬碟，除非本工作階段手動修改
+        }
+        else
+        {
+            SetOutputFolderAuto(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "YT8KBox_Output"));
+        }
 
         OnPropertyChanged(nameof(AutoResumeOnStartup));
         OnPropertyChanged(nameof(CleanCacheOnComplete));
         OnPropertyChanged(nameof(PhotoDurationText));
+        OnPropertyChanged(nameof(MaxPartHoursText));
+        OnPropertyChanged(nameof(MaxPartGbText));
 
         SyncJobRowsFromManager();
+
+        if (!PortableEnvironment.ValidateBundledTools(out string toolMissingErr))
+        {
+            HardwareBadgeText = "警示：找不到隨附 tools/ffmpeg.exe 解碼引擎";
+            OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] [錯誤] {toolMissingErr}");
+            return;
+        }
 
         await RefreshHardwareCapabilitiesAsync(forceReprobe: false);
 
@@ -361,7 +471,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public async Task RefreshHardwareCapabilitiesAsync(bool forceReprobe)
     {
+        if (_isProbingHardware)
+            return;
+
+        _isProbingHardware = true;
+        OnPropertyChanged(nameof(CanReprobeHardware));
         HardwareBadgeText = "正在實機測試 8K / 4K GPU 硬體編碼器...";
+
         try
         {
             var summary = await _hwService.GetCapabilitiesAsync(forceReprobe);
@@ -396,20 +512,32 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
             _selectedEncoderOption = EncoderOptions.FirstOrDefault(x => x.Id == preferredId) ?? EncoderOptions[0];
             OnPropertyChanged(nameof(SelectedEncoderOption));
+            OnPropertyChanged(nameof(SelectedEncoderTooltip));
             OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] 硬體探測完成：{HardwareBadgeText}");
         }
         catch (Exception ex)
         {
             HardwareBadgeText = $"硬體偵測警示：{ex.Message}";
         }
+        finally
+        {
+            _isProbingHardware = false;
+            OnPropertyChanged(nameof(CanReprobeHardware));
+        }
     }
 
     public bool TryValidateSettings(out double photoSec, out double maxDurSec, out long maxBytes, out string validationError)
     {
         photoSec = 4.0;
-        maxDurSec = 43080.0;
-        maxBytes = 252L * 1024L * 1024L * 1024L;
+        maxDurSec = BoxJob.DefaultMaxPartSeconds;
+        maxBytes = BoxJob.DefaultMaxPartBytes;
         validationError = string.Empty;
+
+        if (!PortableEnvironment.ValidateBundledTools(out string toolErr))
+        {
+            validationError = toolErr;
+            return false;
+        }
 
         if (string.IsNullOrWhiteSpace(OutputFolderPath))
         {
@@ -417,32 +545,46 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return false;
         }
 
+        try
+        {
+            _ = PortableEnvironment.NormalizeDirectoryPath(OutputFolderPath);
+        }
+        catch
+        {
+            validationError = "輸出儲存資料夾路徑格式不合法，請重新選擇有效的資料夾。";
+            return false;
+        }
+
         string normalizedPhoto = PhotoDurationText.Trim().Replace('，', '.').Replace(',', '.');
         if (!double.TryParse(normalizedPhoto, NumberStyles.Float, CultureInfo.InvariantCulture, out photoSec) ||
-            photoSec < 0.5 || photoSec > 600)
+            !double.IsFinite(photoSec) ||
+            photoSec < 0.5 || photoSec > 600.0)
         {
-            validationError = "每張照片展示秒數請輸入 0.5 ～ 600 之間的數值。";
+            validationError = "每張照片展示秒數請輸入 0.5 ～ 600 之間的有效數值。";
             return false;
         }
 
         string normalizedHours = MaxPartHoursText.Trim().Replace('，', '.').Replace(',', '.');
         if (!double.TryParse(normalizedHours, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxHours) ||
-            maxHours <= 0.01 || maxHours > 12.0)
+            !double.IsFinite(maxHours) ||
+            maxHours <= 0.01 || maxHours > 11.95)
         {
-            validationError = "單一 Part 時長上限必須大於 0 且不可超過 YouTube 12 小時限制。";
+            validationError = "單一 Part 時長上限請輸入 0.02 ～ 11.95 小時之間的數值（嚴格低於 YouTube 12 小時硬上限）。";
             return false;
         }
 
         string normalizedGb = MaxPartGbText.Trim().Replace('，', '.').Replace(',', '.');
         if (!double.TryParse(normalizedGb, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxGb) ||
-            maxGb <= 0.05 || maxGb > 255.5)
+            !double.IsFinite(maxGb) ||
+            maxGb <= 0.05 || maxGb > 254.0)
         {
-            validationError = "單一 Part 容量上限必須大於 0.05 GB 且不可超過 YouTube 256 GB 限制。";
+            validationError = "單一 Part 容量上限請輸入 0.05 ～ 254 GB 之間的數值（YouTube 硬上限為十進位 256 GB = 256,000,000,000 Bytes ≈ 238.4 GiB）。";
             return false;
         }
 
-        maxDurSec = Math.Min(43140.0, maxHours * 3600.0);
-        maxBytes = (long)(maxGb * 1024.0 * 1024.0 * 1024.0);
+        maxDurSec = Math.Min(BoxJob.SafeHardMaxPartSeconds, maxHours * 3600.0);
+        // 採用十進位 GB (1 GB = 1,000,000,000 Bytes) 精確對齊 YouTube 上傳限制！
+        maxBytes = Math.Min(BoxJob.SafeHardMaxPartBytes, (long)(maxGb * 1_000_000_000.0));
         return true;
     }
 
@@ -451,7 +593,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public bool AddSpecificFolderJob(string folderPath, bool startImmediately, out string validationError)
     {
-        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        string cleanedSource = PortableEnvironment.StripExtendedPrefix(folderPath);
+        if (string.IsNullOrWhiteSpace(cleanedSource) ||
+            !Directory.Exists(PortableEnvironment.ToExtendedSyntaxPath(cleanedSource)))
         {
             validationError = "請先選擇有效的照片/影片來源資料夾！";
             return false;
@@ -464,10 +608,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         _queueManager.Settings.DefaultOutputRoot = OutputFolderPath;
         _queueManager.Settings.DefaultPhotoDurationSeconds = photoSec;
+        _queueManager.Settings.DefaultMaxPartHours = Math.Round(maxDurSec / 3600.0, 2);
+        _queueManager.Settings.DefaultMaxPartGb = Math.Round(maxBytes / 1_000_000_000.0, 2);
         _queueManager.SaveSettings();
 
         BoxJob created = _queueManager.EnqueueNewJob(
-            sourceFolder: folderPath,
+            sourceFolder: cleanedSource,
             outputFolder: OutputFolderPath,
             qualityPresetId: SelectedPreset.Id,
             preferredEncoderId: SelectedEncoderOption?.Id ?? "auto",
@@ -515,32 +661,75 @@ public sealed class MainViewModel : INotifyPropertyChanged
         await _queueManager.RemoveJobAsync(id, deleteCache: true);
     }
 
-    public void OpenSelectedOutputFolder()
+    public bool TryOpenSelectedOutputFolder(out string errorMessage)
     {
-        string? folder = SelectedPart != null
-            ? Path.GetDirectoryName(SelectedPart.VideoOutputPath)
-            : SelectedJobRow?.Model.OutputFolderPath;
-
-        if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
+        errorMessage = string.Empty;
+        try
         {
-            Process.Start(new ProcessStartInfo
+            string? targetVideo = SelectedPart?.VideoOutputPath;
+            if (!string.IsNullOrWhiteSpace(targetVideo) &&
+                File.Exists(PortableEnvironment.ToExtendedSyntaxPath(targetVideo)))
             {
-                FileName = folder,
-                UseShellExecute = true
-            });
+                string cleanVideo = PortableEnvironment.StripExtendedPrefix(Path.GetFullPath(PortableEnvironment.ToExtendedSyntaxPath(targetVideo)));
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{cleanVideo}\"",
+                    UseShellExecute = true
+                });
+                return true;
+            }
+
+            string? folder = SelectedJobRow?.Model.OutputFolderPath ?? OutputFolderPath;
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                string cleanFolder = PortableEnvironment.NormalizeDirectoryPath(folder);
+                if (Directory.Exists(PortableEnvironment.ToExtendedSyntaxPath(cleanFolder)))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = cleanFolder,
+                        UseShellExecute = true
+                    });
+                    return true;
+                }
+            }
+
+            errorMessage = "輸出資料夾尚未建立或已被移除。";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"無法開啟檔案總管：{ex.Message}";
+            return false;
         }
     }
 
-    public void PlaySelectedPartVideo()
+    public bool TryPlaySelectedPartVideo(out string errorMessage)
     {
+        errorMessage = string.Empty;
         string? videoPath = SelectedPart?.VideoOutputPath;
-        if (!string.IsNullOrWhiteSpace(videoPath) && File.Exists(videoPath))
+        if (string.IsNullOrWhiteSpace(videoPath) ||
+            !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(videoPath)))
         {
+            errorMessage = "請先選取已封裝完成且存在於磁碟上的箱子影片！";
+            return false;
+        }
+
+        try
+        {
+            string cleanVideo = PortableEnvironment.StripExtendedPrefix(Path.GetFullPath(PortableEnvironment.ToExtendedSyntaxPath(videoPath)));
             Process.Start(new ProcessStartInfo
             {
-                FileName = videoPath,
+                FileName = cleanVideo,
                 UseShellExecute = true
             });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"無法啟動系統預設播放器開啟影片：{ex.Message}";
+            return false;
         }
     }
 
@@ -557,6 +746,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public void SaveImmediateStateOnSessionEnding()
+    {
+        try
+        {
+            _queueManager.SaveQueueStateAsync(throttled: false).GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Ignore
+        }
+    }
+
     private void OnQueueManagerStateChanged()
     {
         if (Interlocked.Exchange(ref _uiRefreshPending, 1) == 1)
@@ -567,8 +768,22 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Interlocked.Exchange(ref _uiRefreshPending, 0);
             SyncJobRowsFromManager();
             RefreshSelectedJobParts();
-            OnPropertyChanged(nameof(IsQueueRunning));
+            NotifyCommandStatesChanged();
         });
+    }
+
+    private void NotifyCommandStatesChanged()
+    {
+        OnPropertyChanged(nameof(IsQueueRunning));
+        OnPropertyChanged(nameof(EmptyQueueVisibility));
+        OnPropertyChanged(nameof(CanStartQueue));
+        OnPropertyChanged(nameof(CanPauseQueue));
+        OnPropertyChanged(nameof(CanMoveUp));
+        OnPropertyChanged(nameof(CanMoveDown));
+        OnPropertyChanged(nameof(CanRetryJob));
+        OnPropertyChanged(nameof(CanRemoveJob));
+        OnPropertyChanged(nameof(HasSelectedJobParts));
+        OnPropertyChanged(nameof(HasSelectedPart));
     }
 
     private void OnLogEmitted(string line)
@@ -577,7 +792,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (_systemLogText.Length > 24000)
             {
-                _systemLogText = _systemLogText[^16000..];
+                int safeCut = _systemLogText.Length - 16000;
+                if (safeCut > 0 && safeCut < _systemLogText.Length && char.IsLowSurrogate(_systemLogText[safeCut]))
+                {
+                    safeCut++;
+                }
+                _systemLogText = _systemLogText[safeCut..];
             }
             SystemLogText = string.IsNullOrEmpty(_systemLogText)
                 ? line
@@ -595,6 +815,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             foreach (var row in JobRows)
                 row.Refresh();
+            NotifyCommandStatesChanged();
             return;
         }
 
@@ -612,6 +833,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             SelectedJobRow = JobRows[0];
         }
+
+        NotifyCommandStatesChanged();
     }
 
     private void RefreshSelectedJobParts()
@@ -624,6 +847,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             OnPropertyChanged(nameof(SelectedPartSummary));
             OnPropertyChanged(nameof(SelectedPartDescription));
+            OnPropertyChanged(nameof(HasSelectedJobParts));
+            OnPropertyChanged(nameof(HasSelectedPart));
             return;
         }
 
@@ -636,6 +861,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         SelectedPart = prevPartNum.HasValue
             ? SelectedJobParts.FirstOrDefault(p => p.PartNumber == prevPartNum.Value) ?? SelectedJobParts.FirstOrDefault()
             : SelectedJobParts.FirstOrDefault();
+
+        OnPropertyChanged(nameof(HasSelectedJobParts));
+        OnPropertyChanged(nameof(HasSelectedPart));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

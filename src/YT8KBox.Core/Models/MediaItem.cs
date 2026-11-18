@@ -31,11 +31,21 @@ public sealed class MediaItem
 
     public MediaKind Kind { get; set; }
     public DateTime CaptureTime { get; set; }
+
+    /// <summary>
+    /// 統一對齊相簿主時區後的 UTC Ticks（確保跨時區旅遊中無時區 EXIF 照片與 UTC 影片排序不發生錯位）
+    /// </summary>
+    public long SortTimestampUtcTicks { get; set; }
+
     public string TimeSource { get; set; } = string.Empty;
     public long SourceFileSizeBytes { get; set; }
 
     // 原始媒體屬性
     public bool HasVideoStream { get; set; } = true;
+    public bool IsAnimatedImage { get; set; }
+    public bool HasNonSquareSar { get; set; }
+    public bool IsDurationKnown { get; set; } = true;
+    public double? VideoStreamDurationSeconds { get; set; }
     public int SourceWidth { get; set; }
     public int SourceHeight { get; set; }
     public int RotationDegrees { get; set; }
@@ -43,6 +53,8 @@ public sealed class MediaItem
     public bool HasAudioStream { get; set; }
     public string SourceVideoCodec { get; set; } = string.Empty;
     public string ColorTransfer { get; set; } = string.Empty;
+    public string ColorPrimaries { get; set; } = string.Empty;
+    public string ColorSpace { get; set; } = string.Empty;
 
     // 超長單一影片自動切分子區間支援（預設 null 代表完整檔案）
     public double? ClipStartSeconds { get; set; }

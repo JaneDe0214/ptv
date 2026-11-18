@@ -37,10 +37,41 @@ public enum JobStatus
 /// </summary>
 public sealed class BoxJob
 {
+    /// <summary>
+    /// YouTube 官方十進位 256 GB 硬性檔案大小上限 (256,000,000,000 Bytes ≈ 238.418 GiB)
+    /// </summary>
+    public const long YouTubeHardLimitBytes = 256_000_000_000L;
+
+    /// <summary>
+    /// 系統強制保護的單 Part 安全容量上限 (254 GB 十進位 = 254,000,000,000 Bytes)
+    /// </summary>
+    public const long SafeHardMaxPartBytes = 254_000_000_000L;
+
+    /// <summary>
+    /// 預設單 Part 目標容量上限 (250 GB 十進位 = 250,000,000,000 Bytes ≈ 232.83 GiB)
+    /// </summary>
+    public const long DefaultMaxPartBytes = 250_000_000_000L;
+
+    /// <summary>
+    /// YouTube 官方 12 小時硬性時長上限 (43,200 秒)
+    /// </summary>
+    public const double YouTubeHardLimitSeconds = 43200.0;
+
+    /// <summary>
+    /// 系統強制保護的單 Part 安全時長上限 (11 小時 55 分 = 42,900 秒)
+    /// </summary>
+    public const double SafeHardMaxPartSeconds = 42900.0;
+
+    /// <summary>
+    /// 預設單 Part 目標時長上限 (11.9 小時 = 11 小時 54 分 = 42,840 秒)
+    /// </summary>
+    public const double DefaultMaxPartSeconds = 42840.0;
+
     public string JobId { get; set; } = Guid.NewGuid().ToString("N")[..12];
     public string Title { get; set; } = string.Empty;
     public string SourceFolderPath { get; set; } = string.Empty;
     public string OutputFolderPath { get; set; } = string.Empty;
+    public string WorkCacheDirectoryPath { get; set; } = string.Empty;
     public string QualityPresetId { get; set; } = QualityPreset.Default.Id;
 
     /// <summary>
@@ -49,9 +80,10 @@ public sealed class BoxJob
     public string PreferredEncoderId { get; set; } = "auto";
 
     /// <summary>
-    /// 實際鎖定用於本任務切片的編碼器名稱（確保斷點續傳時前後切片編碼器規格 100% 一致）
+    /// 實際鎖定用於本任務切片的編碼器名稱與編碼家族（確保跨機或斷點續傳時前後切片串流規格 100% 相容）
     /// </summary>
     public string LockedFfmpegEncoder { get; set; } = string.Empty;
+    public VideoCodecFamily? LockedCodecFamily { get; set; }
     public bool LockedUse10Bit { get; set; } = true;
 
     /// <summary>
@@ -60,14 +92,14 @@ public sealed class BoxJob
     public double PhotoDurationSeconds { get; set; } = 4.0;
 
     /// <summary>
-    /// 單一 Part 時長上限（預設 11 小時 58 分 = 43080 秒，嚴格低於 YouTube 12 小時 43200 秒限制）
+    /// 單一 Part 時長上限（預設 11.9 小時 = 42,840 秒，嚴格低於 YouTube 12 小時 43,200 秒限制）
     /// </summary>
-    public double MaxPartDurationSeconds { get; set; } = 43080.0;
+    public double MaxPartDurationSeconds { get; set; } = DefaultMaxPartSeconds;
 
     /// <summary>
-    /// 單一 Part 容量上限（預設 252 GiB = 270,582,939,648 Bytes，嚴格低於 YouTube 256 GB 限制並預留封裝緩衝）
+    /// 單一 Part 容量上限（預設十進位 250 GB = 250,000,000,000 Bytes，嚴格低於 YouTube 十進位 256 GB 上限）
     /// </summary>
-    public long MaxPartSizeBytes { get; set; } = 252L * 1024L * 1024L * 1024L;
+    public long MaxPartSizeBytes { get; set; } = DefaultMaxPartBytes;
 
     public bool CleanCacheOnComplete { get; set; } = true;
 

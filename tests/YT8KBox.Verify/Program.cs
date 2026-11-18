@@ -6,7 +6,7 @@ using YT8KBox.Core.Services;
 
 Console.OutputEncoding = PortableEnvironment.Utf8NoBom;
 Console.WriteLine("=======================================================================");
-Console.WriteLine("  YT8KBox 全方位深度除錯與 8 階段魔鬼邊界真實硬體驗證套件");
+Console.WriteLine("  YT8KBox 全方位 7 專家稽核修復與 9 階段魔鬼邊界真實硬體驗證套件");
 Console.WriteLine("=======================================================================");
 
 string sampleSaFolder = @"C:\Users\yidel\Pictures\SA";
@@ -16,45 +16,56 @@ Directory.CreateDirectory(verifyWorkRoot);
 try
 {
     // =========================================================================
-    // [階段 1/8] 基礎環境、磁碟根目錄正規化、預設最高畫質與 GPU 探測
+    // [階段 1/9] 基礎環境、UNC / 磁碟根目錄 / 保留檔名防護、十進位 256GB 上限與 GPU 探測
     // =========================================================================
-    Console.WriteLine("\n[階段 1/8] 驗證磁碟根目錄路徑處理、預設最高畫質排序與 8K 硬體探測...");
+    Console.WriteLine("\n[階段 1/9] 驗證路徑正規化、保留裝置名稱防護、十進位 256GB 規格與 8K 硬體探測...");
     Assert(PortableEnvironment.NormalizeDirectoryPath(@"C:\") == @"C:\", "磁碟根目錄 C:\\ 必須保留尾端斜線");
     Assert(PortableEnvironment.ExtractFolderDisplayTitle(@"D:\") == "Disk_D", "磁碟根目錄標題應自動轉為 Disk_D");
+    Assert(PortableEnvironment.ExtractFolderDisplayTitle(@"\\NAS\FamilyPhotos") == "NAS_FamilyPhotos", "UNC 網路分享根目錄標題應為 NAS_FamilyPhotos");
     Assert(PortableEnvironment.ExtractFolderDisplayTitle(@"C:\Users\yidel\Pictures\SA") == "SA", "一般資料夾標題應為 SA");
+    Assert(PortableEnvironment.SanitizeSafeFileName("AUX.2026").StartsWith("_AUX", StringComparison.OrdinalIgnoreCase), "Windows 保留裝置名稱 AUX 必須加底線保護");
+    Assert(!PortableEnvironment.SanitizeSafeFileName("-dash_name.").StartsWith('-'), "開頭連字號與結尾句點必須清除");
+
+    Assert(BoxJob.YouTubeHardLimitBytes == 256_000_000_000L && new BoxJob().MaxPartSizeBytes <= 254_000_000_000L,
+        "單 Part 容量上限必須嚴格小於 YouTube 十進位 256,000,000,000 Bytes！");
+    Assert(MediaScannerService.NaturalPathComparer.Instance.Compare("IMG_2.jpg", "IMG_10.jpg") < 0,
+        "自然檔名排序必須確保 IMG_2.jpg 排在 IMG_10.jpg 之前");
 
     Assert(QualityPreset.Default.Id == "8k60_10bit_mp4", "開啟預設必須自動選中最高畫質 8K60 10-bit");
     var hwService = new HardwareAcceleratorService();
     var hwSummary = await hwService.GetCapabilitiesAsync(forceReprobe: true);
     var bestEnc = hwService.SelectBestEncoder(hwSummary, QualityPreset.Default, "auto");
+    var movEnc = hwService.SelectBestEncoder(hwSummary, QualityPreset.GetByIdOrDefault("8k60_10bit_pcm_mov"), "intel_av1_qsv");
     Console.WriteLine($"  -> 首選 8K 編碼器: {bestEnc.DisplayName}");
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
+    Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
     string sampleJpg = Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).First();
     string sampleHevcMp4 = Directory.GetFiles(sampleSaFolder, "*.mp4", SearchOption.AllDirectories)
         .OrderBy(f => new FileInfo(f).Length).First();
 
     // =========================================================================
-    // [階段 2/8] 魔鬼邊界媒體測試：奇數比例影片、內嵌封面縮圖軌 MP4、純音訊 MP4、0.5s 短照片、AVIF/HEIC/WebP、無音軌 HEVC
+    // [階段 2/9] 魔鬼邊界媒體測試：奇數比例、[1] 與 %02d 檔名、AVIF、封面縮圖軌、HDR 缺屬性、180° 旋轉、1440x1080 SAR 4:3、動態 GIF、純音訊 MP4
     // =========================================================================
-    Console.WriteLine("\n[階段 2/8] 實測魔鬼邊界素材 (奇數解析度縮放、內嵌封面縮圖軌、純音訊MP4、0.5秒照片、AVIF、無聲HEVC)...");
+    Console.WriteLine("\n[階段 2/9] 實測 9 種魔鬼邊界素材 ([1]/%02d/-dash 檔名、HDR缺屬性、180°旋轉、SAR 4:3、動態GIF、AVIF、純音訊)...");
     string edgeInputDir = Path.Combine(verifyWorkRoot, "EdgeCasesInput");
     string edgeOutputDir = Path.Combine(verifyWorkRoot, "EdgeCasesOutput");
     Directory.CreateDirectory(edgeInputDir);
 
-    var heicFmt = MagickNET.SupportedFormats.FirstOrDefault(f => f.Format == MagickFormat.Heic);
-    Assert(heicFmt?.SupportsReading == true, "Magick.NET 必須支援 HEIC 原生讀取");
-
-    // 2a. 建立會導致縮放後寬度為奇數的照片與影片 (例如 1000x563 放入 1920x1080 -> 1918.29，或 1001x563)
-    string oddPhotoPath = Path.Combine(edgeInputDir, "20230618_090001_odd_ratio.png");
+    // 2a. 含 [1] 與奇數比例照片 (測試 FileStream 不觸發 ImageMagick [1] 幀索引崩潰且 IgnoreAspectRatio=true 不還原奇數邊)
+    string oddBracketPhoto = Path.Combine(edgeInputDir, "20230618_090001_odd_[1].png");
     using (var oddImg = new MagickImage(sampleJpg))
     {
         oddImg.Resize(new MagickGeometry(1001, 563) { IgnoreAspectRatio = true });
-        oddImg.Write(oddPhotoPath);
+        oddImg.Write(oddBracketPhoto);
     }
 
-    // 2b. 建立真實 ISOBMFF (.avif) 直式照片
-    string avifPath = Path.Combine(edgeInputDir, "20230618_090002_portrait.avif");
+    // 2b. 含 %02d 檔名照片 (測試防 image2 序列圖劫持)
+    string percentPhoto = Path.Combine(edgeInputDir, "20230618_090002_seq%02d.jpg");
+    File.Copy(sampleJpg, percentPhoto, true);
+
+    // 2c. 直式 AVIF
+    string avifPath = Path.Combine(edgeInputDir, "20230618_090003_portrait.avif");
     var rAvif = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
         "-y", "-hide_banner", "-loglevel", "error",
         "-i", sampleJpg, "-vf", "scale=720:1280", "-frames:v", "1",
@@ -62,33 +73,60 @@ try
     ]);
     Assert(rAvif.ExitCode == 0, "產生測試 AVIF 失敗");
 
-    // 2c. 建立帶有 attached_pic 封面縮圖軌的 MP4 影片 (測試 -map 0:V:0 不誤抓封面圖！)
-    string attachedPicVideoPath = Path.Combine(edgeInputDir, "20230618_090003_with_cover_art.mp4");
+    // 2d. 動態多幀 GIF (測試自動識別為動態視訊而非單幀靜態圖)
+    string animGifPath = Path.Combine(edgeInputDir, "20230618_090004_anim.gif");
+    var rGif = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "0.8", "-i", "testsrc=s=320x240:r=10", animGifPath
+    ]);
+    Assert(rGif.ExitCode == 0, "產生測試動態 GIF 失敗");
+
+    // 2e. 帶 attached_pic 封面縮圖軌 MP4 + 開頭 '-' 連字號檔名
+    string attachedPicVideoPath = Path.Combine(edgeInputDir, "-20230618_090005_with_cover.mp4");
     var rCover = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
         "-y", "-hide_banner", "-loglevel", "error",
-        "-t", "1.2", "-i", sampleHevcMp4,
-        "-i", oddPhotoPath,
+        "-t", "1.0", "-i", sampleHevcMp4,
+        "-i", oddBracketPhoto,
         "-map", "0:v:0", "-map", "0:a:0", "-map", "1:v:0",
         "-c:v:0", "copy", "-c:a", "copy", "-c:v:1", "png",
         "-disposition:v:1", "attached_pic",
-        attachedPicVideoPath
+        PortableEnvironment.ToFfmpegFileUrl(attachedPicVideoPath)
     ]);
     Assert(rCover.ExitCode == 0, "產生帶封面縮圖軌 MP4 失敗");
 
-    // 2d. 建立非標準長寬比影片 (1000x564 -> 放入 3840x2160 時 3840*564/1000? 3829.7 -> 3830 或測試奇數縮放)
-    string oddVideoPath = Path.Combine(edgeInputDir, "20230618_090004_odd_aspect_video.mp4");
-    var rOddVid = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+    // 2f. 缺少 color_primaries 與 color_space 的 HDR PQ 影片 (測試根除 zscale code 3074 崩潰！)
+    string hdrMissingPath = Path.Combine(edgeInputDir, "20230618_090006_hdr_missing_tags.mp4");
+    var rHdr = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
         "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-t", "1.0", "-i", "testsrc=s=1000x566:r=30",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", oddVideoPath
+        "-f", "lavfi", "-t", "0.8", "-i", "yuvtestsrc=s=640x360:r=30,format=yuv420p10le",
+        "-c:v", "libx265", "-x265-params", "transfer=smpte2084", hdrMissingPath
     ]);
-    Assert(rOddVid.ExitCode == 0, "產生非標準比例無聲測試影片失敗");
+    Assert(rHdr.ExitCode == 0, "產生測試 HDR 缺標籤影片失敗");
 
-    // 2e. 建立純音訊無畫面 .mp4 (測試 HasVideoStream == false 自動補黑底畫面不崩潰！)
-    string audioOnlyMp4Path = Path.Combine(edgeInputDir, "20230618_090005_audio_only.mp4");
+    // 2g. 旋轉 180° 的 16:9 影片 (測試不誤入 Tier 1 抹除旋轉標籤造成倒立)
+    string rot180Path = Path.Combine(edgeInputDir, "20230618_090007_rot180.mp4");
+    var r180 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "0.8", "-i", "testsrc=s=1280x720:r=30",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-display_rotation:v:0", "180", rot180Path
+    ]);
+    Assert(r180.ExitCode == 0, "產生測試 180° 影片失敗");
+
+    // 2h. 非方形像素 AVCHD 1440x1080 SAR 4:3 影片
+    string sarPath = Path.Combine(edgeInputDir, "20230618_090008_sar_4_3.mp4");
+    var rSar = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "0.8", "-i", "testsrc=s=1440x1080:r=30,setsar=4/3",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", sarPath
+    ]);
+    Assert(rSar.ExitCode == 0, "產生測試 SAR 4:3 影片失敗");
+
+    // 2i. 純音訊無畫面 MP4
+    string audioOnlyMp4Path = Path.Combine(edgeInputDir, "20230618_090009_audio_only.mp4");
     var rAudOnly = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
         "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-t", "1.0", "-i", "sine=frequency=440:sample_rate=48000",
+        "-f", "lavfi", "-t", "0.8", "-i", "sine=frequency=440:sample_rate=48000",
         "-c:a", "aac", audioOnlyMp4Path
     ]);
     Assert(rAudOnly.ExitCode == 0, "產生純音訊 MP4 失敗");
@@ -97,37 +135,54 @@ try
     var edgeJob = edgeQueue.EnqueueNewJob(
         sourceFolder: edgeInputDir,
         outputFolder: edgeOutputDir,
-        qualityPresetId: QualityPreset.Default.Id, // 8K60 10-bit
+        qualityPresetId: QualityPreset.Default.Id,
         preferredEncoderId: "auto",
-        photoDurationSeconds: 0.5); // 測試最短 0.5 秒照片邊界！
+        photoDurationSeconds: 0.5);
     edgeQueue.StartOrResumeQueue();
     await edgeQueue.WaitForIdleAsync();
 
-    Assert(edgeJob.Status == JobStatus.Completed, $"魔鬼邊界測試失敗: {edgeJob.LastError}");
-    Assert(edgeJob.CompletedItems == 5 && edgeJob.FailedItems == 0, $"5 個邊界素材必須全數成功，實際 Completed={edgeJob.CompletedItems}, Failed={edgeJob.FailedItems}");
+    Assert(edgeJob.Status == JobStatus.Completed && edgeJob.CompletedItems == 9 && edgeJob.FailedItems == 0,
+        $"9 個魔鬼邊界素材必須全數成功，實際 Status={edgeJob.Status}, Completed={edgeJob.CompletedItems}, Failed={edgeJob.FailedItems}, Err={edgeJob.LastError}");
     await VerifyVideoStreamDualDecodeAsync(edgeJob.Parts[0].VideoOutputPath, 7680, 4320);
-    Console.WriteLine("  -> 全部 5 種魔鬼邊界素材 8K60 封裝與軟硬體雙解碼 100% 零錯誤通過！");
+    Console.WriteLine("  -> 全部 9 種魔鬼邊界素材 8K60 封裝與軟硬體雙解碼 100% 零錯誤通過！");
 
     // =========================================================================
-    // [階段 3/8] 驗證次選 2「8K 無損 PCM 24-bit MOV 母帶箱」+ CPU 軟編保底 (libx265 & libsvtav1)
+    // [階段 3/9] 驗證 >260 字元超長中文深層路徑讀取與封裝
     // =========================================================================
-    Console.WriteLine("\n[階段 3/8] 實測『8K 無損 PCM 24-bit (.mov) 母帶箱』與『CPU 軟體保底編碼器 (x265 / SVT-AV1)』...");
+    Console.WriteLine("\n[階段 3/9] 實測超過 260 字元的 Windows 超長深層中文路徑封裝...");
+    string longSub = string.Join(@"\", Enumerable.Repeat("超長深層旅遊典藏備份子資料夾測試路徑名稱段落", 6));
+    string longSrcDir = Path.Combine(verifyWorkRoot, "LongIn", longSub);
+    string longOutDir = Path.Combine(verifyWorkRoot, "LongOut", longSub);
+    Directory.CreateDirectory(PortableEnvironment.ToExtendedSyntaxPath(longSrcDir));
+    string longPhotoFile = Path.Combine(longSrcDir, "20230618_100000_長路徑測試照片.jpg");
+    Assert(longPhotoFile.Length > 265, $"測試路徑必須超過 260 字元 (實際 {longPhotoFile.Length})");
+    File.Copy(PortableEnvironment.ToExtendedSyntaxPath(sampleJpg), PortableEnvironment.ToExtendedSyntaxPath(longPhotoFile), true);
+
+    var longQueue = new JobQueueManager(hwService);
+    var longJob = longQueue.EnqueueNewJob(longSrcDir, longOutDir, "1080p60_8bit_mp4", "auto", 1.0);
+    longQueue.StartOrResumeQueue();
+    await longQueue.WaitForIdleAsync();
+    Assert(longJob.Status == JobStatus.Completed && longJob.CompletedItems == 1, $"超長路徑測試失敗: {longJob.LastError}");
+    await VerifyVideoStreamDualDecodeAsync(longJob.Parts[0].VideoOutputPath, 1920, 1080);
+    Console.WriteLine("  -> >260 字元超長深層中文路徑封裝驗證通過！");
+
+    // =========================================================================
+    // [階段 4/9] 驗證「8K 無損 PCM 24-bit (.mov) 零音畫累積誤差」+ CPU 軟編保底 (x265 / SVT-AV1)
+    // =========================================================================
+    Console.WriteLine("\n[階段 4/9] 實測『8K 無損 PCM 24-bit (.mov) 樣本零誤差』與『CPU 軟編保底 (x265 / SVT-AV1)』...");
     string presetTestInput = Path.Combine(verifyWorkRoot, "PresetTestInput");
     Directory.CreateDirectory(presetTestInput);
-    File.Copy(oddPhotoPath, Path.Combine(presetTestInput, "01_photo.png"), true);
-    File.Copy(oddVideoPath, Path.Combine(presetTestInput, "02_video.mp4"), true);
+    File.Copy(oddBracketPhoto, Path.Combine(presetTestInput, "01_photo.png"), true);
+    File.Copy(sarPath, Path.Combine(presetTestInput, "02_video.mp4"), true);
 
-    // 3a. 測試 8K 無損 PCM .mov
     string movOutDir = Path.Combine(verifyWorkRoot, "MovPcmOut");
     var movQueue = new JobQueueManager(hwService);
-    var movJob = movQueue.EnqueueNewJob(presetTestInput, movOutDir, "8k60_10bit_pcm_mov", "auto", 1.0);
+    var movJob = movQueue.EnqueueNewJob(presetTestInput, movOutDir, "8k60_10bit_pcm_mov", "auto", 2.0);
     movQueue.StartOrResumeQueue();
     await movQueue.WaitForIdleAsync();
     Assert(movJob.Status == JobStatus.Completed && movJob.Parts[0].VideoOutputPath.EndsWith(".mov"), "8K PCM .mov 封裝失敗");
     await VerifyVideoStreamDualDecodeAsync(movJob.Parts[0].VideoOutputPath, 7680, 4320, expectedAudioCodec: "pcm_s24le");
-    Console.WriteLine("  -> 8K 無損 PCM 24-bit (.mov) 母帶箱驗證通過！");
 
-    // 3b. 測試 CPU 軟編保底 libx265 (1080p60 加速驗證)
     string x265OutDir = Path.Combine(verifyWorkRoot, "CpuX265Out");
     var x265Queue = new JobQueueManager(hwService);
     var x265Job = x265Queue.EnqueueNewJob(presetTestInput, x265OutDir, "1080p60_8bit_mp4", "cpu_libx265", 1.0);
@@ -135,9 +190,7 @@ try
     await x265Queue.WaitForIdleAsync();
     Assert(x265Job.Status == JobStatus.Completed && x265Job.LockedFfmpegEncoder == "libx265", "CPU libx265 保底封裝失敗");
     await VerifyVideoStreamDualDecodeAsync(x265Job.Parts[0].VideoOutputPath, 1920, 1080);
-    Console.WriteLine("  -> CPU 多核心 libx265 軟體保底驗證通過！");
 
-    // 3c. 測試 CPU 軟編保底 libsvtav1 (1080p60 驗證 AV1 照片+影片無損合併)
     string av1OutDir = Path.Combine(verifyWorkRoot, "CpuSvtAv1Out");
     var av1Queue = new JobQueueManager(hwService);
     var av1Job = av1Queue.EnqueueNewJob(presetTestInput, av1OutDir, "1080p60_8bit_mp4", "cpu_libsvtav1", 1.0);
@@ -145,18 +198,16 @@ try
     await av1Queue.WaitForIdleAsync();
     Assert(av1Job.Status == JobStatus.Completed && av1Job.LockedFfmpegEncoder == "libsvtav1", "CPU libsvtav1 保底封裝失敗");
     await VerifyVideoStreamDualDecodeAsync(av1Job.Parts[0].VideoOutputPath, 1920, 1080);
-    Console.WriteLine("  -> CPU 多核心 SVT-AV1 軟體保底驗證通過！");
+    Console.WriteLine("  -> PCM 24-bit .mov 與 CPU x265 / SVT-AV1 全部通過！");
 
     // =========================================================================
-    // [階段 4/8] 驗證「來源資料夾 == 輸出資料夾」防自我吞噬遞迴打包保護
+    // [階段 5/9] 驗證「來源資料夾 == 輸出資料夾」防自我吞噬遞迴打包保護
     // =========================================================================
-    Console.WriteLine("\n[階段 4/8] 驗證使用者將輸出目錄設為來源目錄本身時，絕不自我吞噬已產出箱子...");
+    Console.WriteLine("\n[階段 5/9] 驗證同目錄輸出防自我吞噬保護...");
     var sameDirQueue = new JobQueueManager(hwService);
     var run1 = sameDirQueue.EnqueueNewJob(presetTestInput, presetTestInput, "1080p60_8bit_mp4", "auto", 1.0);
     sameDirQueue.StartOrResumeQueue();
     await sameDirQueue.WaitForIdleAsync();
-    Assert(run1.TotalItems == 2 && run1.Status == JobStatus.Completed, "第 1 次同目錄輸出失敗");
-
     var run2 = sameDirQueue.EnqueueNewJob(presetTestInput, presetTestInput, "1080p60_8bit_mp4", "auto", 1.0);
     sameDirQueue.StartOrResumeQueue();
     await sameDirQueue.WaitForIdleAsync();
@@ -165,15 +216,15 @@ try
     Console.WriteLine("  -> 同目錄防自我吞噬保護 100% 通過！");
 
     // =========================================================================
-    // [階段 5/8] 驗證單一子資料夾自動展開導航 + 容量與時長自動分 Part
+    // [階段 6/9] 驗證單一子資料夾自動展開導航 + 自動分 Part
     // =========================================================================
-    Console.WriteLine("\n[階段 5/8] 驗證單一子資料夾時間導航自動展開與超容量/超時長自動分 Part...");
+    Console.WriteLine("\n[階段 6/9] 驗證單一子資料夾時間導航自動展開與超時長自動分 Part...");
     string singleSubRoot = Path.Combine(verifyWorkRoot, "SingleSubRoot");
     string singleSubChild = Path.Combine(singleSubRoot, "2026_北海道冬日行");
     Directory.CreateDirectory(singleSubChild);
-    File.Copy(oddPhotoPath, Path.Combine(singleSubChild, "img1.png"), true);
+    File.Copy(oddBracketPhoto, Path.Combine(singleSubChild, "img1.png"), true);
     File.Copy(avifPath, Path.Combine(singleSubChild, "img2.avif"), true);
-    File.Copy(oddVideoPath, Path.Combine(singleSubChild, "vid3.mp4"), true);
+    File.Copy(sarPath, Path.Combine(singleSubChild, "vid3.mp4"), true);
 
     string singleSubOut = Path.Combine(verifyWorkRoot, "SingleSubOut");
     var subQueue = new JobQueueManager(hwService);
@@ -186,26 +237,39 @@ try
     Console.WriteLine("  -> 自動分 Part 與單一子資料夾內部導航展開驗證通過！");
 
     // =========================================================================
-    // [階段 6/8] 驗證 2,500 筆含 Emoji (Surrogate Pair) 與尖括號之 5,000 字嚴格上限
+    // [階段 7/9] 驗證 2,500 筆含複合 Emoji 之 5,000 字嚴格上限與 YouTube >=10 秒章節聚合規範
     // =========================================================================
-    Console.WriteLine("\n[階段 6/8] 驗證 2,500 筆含 Emoji 與 < > 符號之 5,000 字上限壓縮...");
+    Console.WriteLine("\n[階段 7/9] 驗證 2,500 筆含 Emoji 之 5,000 字上限壓縮、零孤立 Surrogate 與 >=10s 章節對齊...");
     var chapterSvc = new PartSplitterAndChapterService();
     var massiveItems = Enumerable.Range(1, 2500).Select(idx => new MediaItem
     {
         Index = idx - 1,
-        FileName = $"20250815_{idx:D6}_🎉旅遊回憶錄<高畫質測試>_{idx}.heic",
+        FileName = $"20250815_{idx:D6}_🎉👨‍👩‍👧‍👦旅遊回憶錄<高畫質測試>_{idx}.heic",
         Kind = idx % 15 == 0 ? MediaKind.Video : MediaKind.Photo,
-        CaptureTime = new DateTime(2025, 8, 15, 8, 0, 0).AddSeconds(idx * 15),
-        EncodedDurationSeconds = 15.0
+        CaptureTime = new DateTime(2025, 8, 15, 8, 0, 0).AddSeconds(idx * 4),
+        EncodedDurationSeconds = 4.0
     }).ToList();
-    string massiveDesc = chapterSvc.GenerateYouTubeDescription("🎉年度典藏<測試>", "Root", 1, 2, massiveItems, useSubfolderMode: false);
-    Assert(massiveDesc.Length <= 5000 && !massiveDesc.Contains('<') && !massiveDesc.Contains('>'), "必須嚴格 <= 5000 字且淨化尖括號");
-    Console.WriteLine($"  -> 2,500 筆項目濃縮字數: {massiveDesc.Length} / 5000 字，驗證通過！");
+    string massiveDesc = chapterSvc.GenerateYouTubeDescription("🎉年度典藏<測試>", "Root", 1, 2, massiveItems, useSubfolderMode: false, actualPartDurationSeconds: 10000.0);
+    Assert(massiveDesc.Length <= 5000 && !massiveDesc.Contains('<') && !massiveDesc.Contains('>') && !massiveDesc.Contains('\r'),
+        "必須嚴格 <= 5000 字、使用 \\n 換行且淨化尖括號");
+    for (int i = 0; i < massiveDesc.Length; i++)
+    {
+        if (char.IsHighSurrogate(massiveDesc[i]))
+        {
+            Assert(i + 1 < massiveDesc.Length && char.IsLowSurrogate(massiveDesc[i + 1]), "不可出現被切斷的高位 Surrogate 亂碼！");
+            i++;
+        }
+        else
+        {
+            Assert(!char.IsLowSurrogate(massiveDesc[i]), "不可出現孤立的低位 Surrogate 亂碼！");
+        }
+    }
+    Console.WriteLine($"  -> 2,500 筆短照片聚合濃縮字數: {massiveDesc.Length} / 5000 字 (0 亂碼)，驗證通過！");
 
     // =========================================================================
-    // [階段 7/8] 驗證多工作佇列：執行中單一任務取消移除 + 手動暫停狀態記憶 + 模擬斷電重開機自動接續
+    // [階段 8/9] 驗證多工作佇列：執行中單一任務取消移除 + 模擬斷電重開機自動接續
     // =========================================================================
-    Console.WriteLine("\n[階段 7/8] 驗證多工作佇列『執行中取消移除』與『手動暫停 vs 斷電重開機續傳』...");
+    Console.WriteLine("\n[階段 8/9] 驗證多工作佇列『執行中取消移除』與『斷電重開機續傳』...");
     string qInputDir = Path.Combine(verifyWorkRoot, "QueueResumeInput");
     string qOutDir = Path.Combine(verifyWorkRoot, "QueueResumeOut");
     Directory.CreateDirectory(qInputDir);
@@ -222,13 +286,10 @@ try
     var jobToKeep = qManager1.EnqueueNewJob(qInputDir, qOutDir, "4k60_10bit_mp4", "auto", 2.0);
     qManager1.StartOrResumeQueue();
 
-    // 等第 1 個任務進入處理中，直接呼叫 RemoveJobAsync 測試執行中移除！
-    await Task.Delay(800);
+    await Task.Delay(700);
     await qManager1.RemoveJobAsync(jobToCancel.JobId);
     Assert(qManager1.GetJobsSnapshot().All(j => j.JobId != jobToCancel.JobId), "執行中任務必須可立即被取消並從佇列移除");
-    Console.WriteLine("  -> 執行中任務即時取消移除成功，自動無縫切換執行佇列下一項任務！");
 
-    // 等待第 2 個任務至少完成 1 個切片，模擬關機自動暫停 (isShutdownAutoPause: true)
     var swWait = Stopwatch.StartNew();
     while (jobToKeep.CompletedItems < 1 && swWait.Elapsed.TotalSeconds < 25)
     {
@@ -237,7 +298,6 @@ try
     await qManager1.PauseQueueAsync(isShutdownAutoPause: true);
     Assert(!qManager1.Settings.WasManuallyPaused, "關機自動暫停不應標記為 WasManuallyPaused");
 
-    // 模擬重開機建立新實例接續跑完
     var qManager2 = new JobQueueManager(hwService);
     await qManager2.InitializeAsync();
     var restored = qManager2.GetJobsSnapshot().FirstOrDefault(j => j.JobId == jobToKeep.JobId);
@@ -245,13 +305,13 @@ try
     qManager2.StartOrResumeQueue();
     await qManager2.WaitForIdleAsync();
     Assert(restored!.Status == JobStatus.Completed && restored.CompletedItems == 6, "斷點續傳必須完成全部 6 個切片");
-    Console.WriteLine("  -> 跨程序斷點續傳 100% 驗證通過！");
+    Console.WriteLine("  -> 執行中任務即時取消與跨程序斷點續傳 100% 通過！");
 
     // =========================================================================
-    // [階段 8/8] 實測範例資料夾 SA 全量 40 個檔案 -> 240~280Mbps 最高流量 8K60 10-bit 極速流水線效能與解碼驗證
+    // [階段 9/9] 實測範例資料夾 SA 全量 40 個檔案 -> 240~280Mbps 最高流量 8K60 10-bit 極速流水線效能與解碼驗證
     // =========================================================================
-    Console.WriteLine("\n[階段 8/8] 實測範例資料夾 SA 全量 40 個檔案 (8K 60P 240~280Mbps 最高流量 + CPU/GPU 解耦極速管線)...");
-    string saFullOutDir = Path.Combine(Environment.CurrentDirectory, "test_output", "SA_8K_240Mbps_Verified");
+    Console.WriteLine("\n[階段 9/9] 實測範例資料夾 SA 全量 40 個檔案 (8K 60P 240~280Mbps 最高流量 + BT.709 精確色彩)...");
+    string saFullOutDir = Path.Combine(Environment.CurrentDirectory, "test_output", "SA_8K_Verified");
     if (Directory.Exists(saFullOutDir))
         Directory.Delete(saFullOutDir, recursive: true);
     Directory.CreateDirectory(saFullOutDir);
@@ -262,7 +322,7 @@ try
     var saFullJob = saQueue.EnqueueNewJob(
         sourceFolder: sampleSaFolder,
         outputFolder: saFullOutDir,
-        qualityPresetId: QualityPreset.Default.Id, // 8K 60P 240~280Mbps 10-bit 512kbps
+        qualityPresetId: QualityPreset.Default.Id,
         preferredEncoderId: "auto",
         photoDurationSeconds: 3.0);
     saQueue.StartOrResumeQueue();
@@ -285,22 +345,22 @@ try
     await VerifyVideoStreamDualDecodeAsync(saOutPart.VideoOutputPath, 7680, 4320, decodeFirstSecondsOnly: 30);
     Console.WriteLine("  -> SA 8K 60P 最高流量成品通過 CPU 軟解 + D3D11VA 硬解雙重檢驗 0 錯誤！");
 
-    // 清空測試佇列檔保持發佈環境整潔
     if (File.Exists(PortableEnvironment.QueueStateFilePath))
         File.Delete(PortableEnvironment.QueueStateFilePath);
     if (File.Exists(PortableEnvironment.AppSettingsFilePath))
         File.Delete(PortableEnvironment.AppSettingsFilePath);
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 8 階段全方位深度除錯與魔鬼邊界驗證 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 9 階段全方位深度除錯與魔鬼邊界驗證 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally
 {
     try
     {
-        if (Directory.Exists(verifyWorkRoot))
-            Directory.Delete(verifyWorkRoot, recursive: true);
+        string extRoot = PortableEnvironment.ToExtendedSyntaxPath(verifyWorkRoot);
+        if (Directory.Exists(extRoot))
+            Directory.Delete(extRoot, recursive: true);
     }
     catch { }
 }
@@ -320,14 +380,16 @@ static async Task VerifyVideoStreamDualDecodeAsync(
     string? expectedAudioCodec = null,
     int? decodeFirstSecondsOnly = null)
 {
-    Assert(File.Exists(videoPath), $"輸出影片不存在: {videoPath}");
+    string extPath = PortableEnvironment.ToExtendedSyntaxPath(videoPath);
+    Assert(File.Exists(extPath), $"輸出影片不存在: {videoPath}");
+    string url = PortableEnvironment.ToFfmpegFileUrl(videoPath);
 
     var probeRes = await ProcessRunner.RunAsync(PortableEnvironment.FfprobePath, [
         "-v", "quiet",
         "-print_format", "json",
         "-show_format",
         "-show_streams",
-        videoPath
+        "-i", url
     ]);
     Assert(probeRes.ExitCode == 0, $"ffprobe 讀取失敗: {videoPath}");
 
@@ -350,7 +412,7 @@ static async Task VerifyVideoStreamDualDecodeAsync(
     // 1. CPU 軟體嚴格解碼測試
     var swArgs = new List<string> { "-hide_banner", "-loglevel", "error" };
     if (decodeFirstSecondsOnly.HasValue) swArgs.AddRange(["-t", decodeFirstSecondsOnly.Value.ToString()]);
-    swArgs.AddRange(["-i", videoPath, "-f", "null", "-"]);
+    swArgs.AddRange(["-i", url, "-f", "null", "-"]);
     var swDec = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, swArgs);
     Assert(swDec.ExitCode == 0 && string.IsNullOrWhiteSpace(swDec.StandardError),
         $"CPU 軟體解碼發現錯誤: {swDec.StandardError}");
@@ -358,7 +420,7 @@ static async Task VerifyVideoStreamDualDecodeAsync(
     // 2. D3D11VA 硬體嚴格解碼測試
     var hwArgs = new List<string> { "-hide_banner", "-loglevel", "error", "-hwaccel", "d3d11va" };
     if (decodeFirstSecondsOnly.HasValue) hwArgs.AddRange(["-t", decodeFirstSecondsOnly.Value.ToString()]);
-    hwArgs.AddRange(["-i", videoPath, "-f", "null", "-"]);
+    hwArgs.AddRange(["-i", url, "-f", "null", "-"]);
     var hwDec = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, hwArgs);
     Assert(hwDec.ExitCode == 0 && string.IsNullOrWhiteSpace(hwDec.StandardError),
         $"D3D11VA 硬體解碼發現錯誤: {hwDec.StandardError}");

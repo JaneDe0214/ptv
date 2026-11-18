@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace YT8KBox.Core.Services;
@@ -6,11 +7,15 @@ namespace YT8KBox.Core.Services;
 public sealed record ProcessRunResult(int ExitCode, string StandardOutput, string StandardError, TimeSpan Elapsed);
 
 /// <summary>
-/// 高效能非同步子程序執行器：支援無視窗背景執行、UTF-8 輸出串流完整排空讀取（防止非同步 Pipe 截斷）、
-/// 以及 CancellationToken 即時終止整個程序樹（無殘留子程序）。
+/// 高效能非同步子程序執行器：
+/// 1. 支援無視窗背景執行與 UTF-8 輸出串流完整排空讀取（防止非同步 Pipe 截斷）。
+/// 2. 內建 Win32 Job Object (KILL_ON_JOB_CLOSE) 守護，即使主程式被工作管理員強制結束亦絕不殘留孤兒 ffmpeg.exe。
+/// 3. CancellationToken 取消時強制終止程序樹並等待檔案控制代碼完全釋放，且拋出呼叫端原始 Token 避免狀態機誤判。
 /// </summary>
 public static class ProcessRunner
 {
+    private static readonly IntPtr ChildJobHandle = CreateKillOnCloseJobObject();
+
     public static async Task<ProcessRunResult> RunAsync(
         string fileName,
         IReadOnlyList<string> arguments,
@@ -18,6 +23,8 @@ public static class ProcessRunner
         int? timeoutMs = null,
         ProcessPriorityClass priority = ProcessPriorityClass.Normal)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var psi = new ProcessStartInfo
         {
             FileName = fileName,
@@ -68,6 +75,8 @@ public static class ProcessRunner
             throw new InvalidOperationException($"無法啟動外部處理程序：{fileName}");
         }
 
+        TryAssignProcessToJob(process);
+
         try
         {
             if (priority != ProcessPriorityClass.Normal)
@@ -91,14 +100,15 @@ public static class ProcessRunner
         try
         {
             await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
-            // 關鍵：WaitForExitAsync 返回後呼叫無參數 WaitForExit()，確保非同步 OutputDataReceived / ErrorDataReceived 管線緩衝區 100% 讀取完畢！
+            // WaitForExitAsync 返回後呼叫無參數 WaitForExit()，確保非同步 OutputDataReceived / ErrorDataReceived 管線緩衝區 100% 讀取完畢！
             process.WaitForExit();
         }
         catch (OperationCanceledException)
         {
-            TryKillProcessTree(process);
-            if (cancellationToken.IsCancellationRequested)
-                throw;
+            await TryKillAndWaitProcessTreeAsync(process).ConfigureAwait(false);
+
+            // 關鍵：使用呼叫端原始 cancellationToken 拋出例外，而非即將釋放的 linkedCts.Token！
+            cancellationToken.ThrowIfCancellationRequested();
 
             string partialOut;
             string partialErr;
@@ -121,7 +131,7 @@ public static class ProcessRunner
         return new ProcessRunResult(process.ExitCode, finalOut, finalErr, sw.Elapsed);
     }
 
-    private static void TryKillProcessTree(Process process)
+    private static async Task TryKillAndWaitProcessTreeAsync(Process process)
     {
         try
         {
@@ -132,7 +142,116 @@ public static class ProcessRunner
         }
         catch
         {
-            // 程序已結束
+            // 程序可能已自行結束
+        }
+
+        // Windows 下 Process.Kill 為非同步核心請求，必須等待子程序真正結束並釋放暫存檔鎖定！
+        try
+        {
+            using var waitCts = new CancellationTokenSource(3000);
+            await process.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+            process.WaitForExit(200);
+        }
+        catch
+        {
+            // Ignore timeout or already disposed
         }
     }
+
+    #region Win32 Job Object Child Process Lifecycle Guard
+
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(
+        IntPtr hJob,
+        int infoType,
+        ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo,
+        uint cbJobObjectInfoLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    private static IntPtr CreateKillOnCloseJobObject()
+    {
+        try
+        {
+            IntPtr hJob = CreateJobObjectW(IntPtr.Zero, null);
+            if (hJob == IntPtr.Zero)
+                return IntPtr.Zero;
+
+            var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+            if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, ref info, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))
+            {
+                return IntPtr.Zero;
+            }
+
+            return hJob;
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
+    }
+
+    private static void TryAssignProcessToJob(Process process)
+    {
+        if (ChildJobHandle == IntPtr.Zero)
+            return;
+
+        try
+        {
+            if (!process.HasExited)
+            {
+                AssignProcessToJobObject(ChildJobHandle, process.Handle);
+            }
+        }
+        catch
+        {
+            // 受限巢狀 Job 環境下安全忽略
+        }
+    }
+
+    #endregion
 }
