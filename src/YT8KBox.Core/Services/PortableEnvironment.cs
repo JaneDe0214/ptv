@@ -1,23 +1,13 @@
-using System.Runtime.InteropServices;
 using System.Text;
-using Microsoft.Win32;
 
 namespace YT8KBox.Core.Services;
 
 /// <summary>
-/// 免安裝可攜環境管理：負責隨附解碼器定位、自動移除 Windows 網路下載封鎖標記 (Zone.Identifier)、
-/// 免管理員權限資料目錄配置，以及使用者層級開機自動接續設定。
+/// 純淨免安裝可攜環境管理：零敏感系統 API 與零登錄機碼修改，負責隨附解碼器定位與免管理員權限可攜資料目錄配置。
 /// </summary>
-public static partial class PortableEnvironment
+public static class PortableEnvironment
 {
     public static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-
-    private const string RunRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValueName = "YT8KBox_AutoResume";
-
-    [LibraryImport("kernel32.dll", EntryPoint = "DeleteFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DeleteFileW(string lpFileName);
 
     public static string AppBaseDirectory => AppContext.BaseDirectory;
 
@@ -36,57 +26,6 @@ public static partial class PortableEnvironment
 
     public static string FfmpegPath => _ffmpegPath ??= LocateToolExecutable("ffmpeg.exe");
     public static string FfprobePath => _ffprobePath ??= LocateToolExecutable("ffprobe.exe");
-
-    /// <summary>
-    /// 啟動時自動清除應用程式與隨附工具目錄中所有執行檔/DLL 的 Zone.Identifier (Mark-of-the-Web)，
-    /// 防止使用者從網路或外接碟複製後遭 Windows 彈出安全性警告或封鎖子程序，全程不需系統管理員權限。
-    /// </summary>
-    public static int UnblockBundledBinaries()
-    {
-        int unblockedCount = 0;
-        try
-        {
-            var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {
-                AppBaseDirectory,
-                Path.Combine(AppBaseDirectory, "tools")
-            };
-
-            foreach (string root in roots)
-            {
-                if (!Directory.Exists(root))
-                    continue;
-
-                foreach (string file in Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories))
-                {
-                    string ext = Path.GetExtension(file);
-                    if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
-                        ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
-                        ext.Equals(".bat", StringComparison.OrdinalIgnoreCase) ||
-                        ext.Equals(".cmd", StringComparison.OrdinalIgnoreCase))
-                    {
-                        try
-                        {
-                            if (DeleteFileW(file + ":Zone.Identifier"))
-                            {
-                                unblockedCount++;
-                            }
-                        }
-                        catch
-                        {
-                            // 忽略唯讀媒體或不存在 ADS 的狀況
-                        }
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // 安全靜默處理，絕不阻斷主程式啟動
-        }
-
-        return unblockedCount;
-    }
 
     private static string ResolveWritableDirectory(string subFolderName)
     {
@@ -186,7 +125,7 @@ public static partial class PortableEnvironment
     }
 
     /// <summary>
-    /// 原子化寫入文字檔（UTF-8 without BOM），內建 Windows Defender / 檔案鎖定短暫重試機制，防止斷電或鎖定造成狀態寫入失敗
+    /// 原子化寫入文字檔（UTF-8 without BOM），內建短暫鎖定重試機制，防止斷電或防毒掃描鎖定造成狀態寫入失敗
     /// </summary>
     public static void AtomicWriteAllText(string targetPath, string content)
     {
@@ -249,44 +188,5 @@ public static partial class PortableEnvironment
 
         string driveLetter = norm.TrimEnd(':', Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         return string.IsNullOrWhiteSpace(driveLetter) ? "YT8KBox" : $"Disk_{driveLetter}";
-    }
-
-    public static bool IsAutoStartOnBootEnabled()
-    {
-        try
-        {
-            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunRegistryPath, writable: false);
-            string? val = key?.GetValue(RunValueName) as string;
-            return !string.IsNullOrWhiteSpace(val);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    public static bool SetAutoStartOnBoot(bool enable, string executablePath)
-    {
-        try
-        {
-            using RegistryKey? key = Registry.CurrentUser.CreateSubKey(RunRegistryPath, writable: true);
-            if (key == null)
-                return false;
-
-            if (enable && File.Exists(executablePath))
-            {
-                key.SetValue(RunValueName, $"\"{executablePath}\" --autoresume");
-            }
-            else
-            {
-                key.DeleteValue(RunValueName, throwOnMissingValue: false);
-            }
-
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
     }
 }

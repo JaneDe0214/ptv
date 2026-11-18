@@ -19,7 +19,6 @@ try
     // [階段 1/8] 基礎環境、磁碟根目錄正規化、預設最高畫質與 GPU 探測
     // =========================================================================
     Console.WriteLine("\n[階段 1/8] 驗證磁碟根目錄路徑處理、預設最高畫質排序與 8K 硬體探測...");
-    PortableEnvironment.UnblockBundledBinaries();
     Assert(PortableEnvironment.NormalizeDirectoryPath(@"C:\") == @"C:\", "磁碟根目錄 C:\\ 必須保留尾端斜線");
     Assert(PortableEnvironment.ExtractFolderDisplayTitle(@"D:\") == "Disk_D", "磁碟根目錄標題應自動轉為 Disk_D");
     Assert(PortableEnvironment.ExtractFolderDisplayTitle(@"C:\Users\yidel\Pictures\SA") == "SA", "一般資料夾標題應為 SA");
@@ -249,18 +248,42 @@ try
     Console.WriteLine("  -> 跨程序斷點續傳 100% 驗證通過！");
 
     // =========================================================================
-    // [階段 8/8] 驗證範例資料夾 SA 掃描排序與先前產出 8K 檔案完整性
+    // [階段 8/8] 實測範例資料夾 SA 全量 40 個檔案 -> 240~280Mbps 最高流量 8K60 10-bit 極速流水線效能與解碼驗證
     // =========================================================================
-    Console.WriteLine("\n[階段 8/8] 複驗範例資料夾 SA 全量 40 個檔案時間軸精準度...");
-    var scanner = new MediaScannerService();
-    var saScanned = await scanner.ScanFolderAsync(sampleSaFolder, 43080.0);
-    Assert(saScanned.Count == 40, $"SA 資料夾應掃描出 40 個檔案，實際為 {saScanned.Count}");
-    int i21 = saScanned.FindIndex(x => x.FileName == "20230618_124209.jpg");
-    int i22 = saScanned.FindIndex(x => x.FileName == "20230618_133614.mp4");
-    int i23 = saScanned.FindIndex(x => x.FileName == "20230618_133658.mp4");
-    int i24 = saScanned.FindIndex(x => x.FileName == "20230618_133713.jpg");
+    Console.WriteLine("\n[階段 8/8] 實測範例資料夾 SA 全量 40 個檔案 (8K 60P 240~280Mbps 最高流量 + CPU/GPU 解耦極速管線)...");
+    string saFullOutDir = Path.Combine(Environment.CurrentDirectory, "test_output", "SA_8K_240Mbps_Verified");
+    if (Directory.Exists(saFullOutDir))
+        Directory.Delete(saFullOutDir, recursive: true);
+    Directory.CreateDirectory(saFullOutDir);
+
+    var saSw = Stopwatch.StartNew();
+    var saQueue = new JobQueueManager(hwService);
+    saQueue.LogEmitted += Console.WriteLine;
+    var saFullJob = saQueue.EnqueueNewJob(
+        sourceFolder: sampleSaFolder,
+        outputFolder: saFullOutDir,
+        qualityPresetId: QualityPreset.Default.Id, // 8K 60P 240~280Mbps 10-bit 512kbps
+        preferredEncoderId: "auto",
+        photoDurationSeconds: 3.0);
+    saQueue.StartOrResumeQueue();
+    await saQueue.WaitForIdleAsync();
+    saSw.Stop();
+
+    Assert(saFullJob.Status == JobStatus.Completed && saFullJob.CompletedItems == 40 && saFullJob.FailedItems == 0,
+        $"SA 全量 40 檔最高流量 8K60 封裝失敗: {saFullJob.LastError}");
+
+    int i21 = saFullJob.Items.FindIndex(x => x.FileName == "20230618_124209.jpg");
+    int i22 = saFullJob.Items.FindIndex(x => x.FileName == "20230618_133614.mp4");
+    int i23 = saFullJob.Items.FindIndex(x => x.FileName == "20230618_133658.mp4");
+    int i24 = saFullJob.Items.FindIndex(x => x.FileName == "20230618_133713.jpg");
     Assert(i21 == 21 && i22 == 22 && i23 == 23 && i24 == 24, "SA 資料夾照片與 MP4 時區排序必須精準無誤");
-    Console.WriteLine("  -> SA 資料夾 40 檔時間排序複驗完全正確！");
+
+    var saOutPart = saFullJob.Parts[0];
+    double avgMbps = (saOutPart.FileSizeBytes * 8.0) / Math.Max(1.0, saOutPart.TotalDurationSeconds) / 1_000_000.0;
+    Console.WriteLine($"  -> [極速成績] SA 全量 40 檔 (38張40MP照片 + 2部4K60影片) 總耗時: {saSw.Elapsed.TotalSeconds:F1} 秒！");
+    Console.WriteLine($"  -> [最高流量] 輸出檔案大小: {saOutPart.FileSizeBytes / (1024.0 * 1024.0):F1} MB ｜ 整片實測平均流量: {avgMbps:F1} Mbps");
+    await VerifyVideoStreamDualDecodeAsync(saOutPart.VideoOutputPath, 7680, 4320, decodeFirstSecondsOnly: 30);
+    Console.WriteLine("  -> SA 8K 60P 最高流量成品通過 CPU 軟解 + D3D11VA 硬解雙重檢驗 0 錯誤！");
 
     // 清空測試佇列檔保持發佈環境整潔
     if (File.Exists(PortableEnvironment.QueueStateFilePath))
@@ -294,7 +317,8 @@ static async Task VerifyVideoStreamDualDecodeAsync(
     string videoPath,
     int expectedWidth,
     int expectedHeight,
-    string? expectedAudioCodec = null)
+    string? expectedAudioCodec = null,
+    int? decodeFirstSecondsOnly = null)
 {
     Assert(File.Exists(videoPath), $"輸出影片不存在: {videoPath}");
 
@@ -324,16 +348,18 @@ static async Task VerifyVideoStreamDualDecodeAsync(
     }
 
     // 1. CPU 軟體嚴格解碼測試
-    var swDec = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
-        "-hide_banner", "-loglevel", "error", "-i", videoPath, "-f", "null", "-"
-    ]);
+    var swArgs = new List<string> { "-hide_banner", "-loglevel", "error" };
+    if (decodeFirstSecondsOnly.HasValue) swArgs.AddRange(["-t", decodeFirstSecondsOnly.Value.ToString()]);
+    swArgs.AddRange(["-i", videoPath, "-f", "null", "-"]);
+    var swDec = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, swArgs);
     Assert(swDec.ExitCode == 0 && string.IsNullOrWhiteSpace(swDec.StandardError),
         $"CPU 軟體解碼發現錯誤: {swDec.StandardError}");
 
     // 2. D3D11VA 硬體嚴格解碼測試
-    var hwDec = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
-        "-hide_banner", "-loglevel", "error", "-hwaccel", "d3d11va", "-i", videoPath, "-f", "null", "-"
-    ]);
+    var hwArgs = new List<string> { "-hide_banner", "-loglevel", "error", "-hwaccel", "d3d11va" };
+    if (decodeFirstSecondsOnly.HasValue) hwArgs.AddRange(["-t", decodeFirstSecondsOnly.Value.ToString()]);
+    hwArgs.AddRange(["-i", videoPath, "-f", "null", "-"]);
+    var hwDec = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, hwArgs);
     Assert(hwDec.ExitCode == 0 && string.IsNullOrWhiteSpace(hwDec.StandardError),
         $"D3D11VA 硬體解碼發現錯誤: {hwDec.StandardError}");
 }

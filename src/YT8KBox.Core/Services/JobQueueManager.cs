@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Threading.Channels;
 using YT8KBox.Core.Models;
 
 namespace YT8KBox.Core.Services;
@@ -541,7 +542,7 @@ public sealed class JobQueueManager
         }
 
         bool actualUse10Bit = job.LockedUse10Bit;
-        EmitLog($"任務「{job.Title}」啟用編碼引擎：{encoder.DisplayName} ({preset.Width}×{preset.Height} @{preset.Fps}fps {(actualUse10Bit ? "10-bit" : "8-bit")})");
+        EmitLog($"任務「{job.Title}」啟用編碼引擎：{encoder.DisplayName} ({preset.Width}×{preset.Height} @{preset.Fps}fps {(actualUse10Bit ? "10-bit" : "8-bit")} ｜ 目標流量 {preset.TargetBitrateMbps}Mbps / 峰值 {preset.MaxBitrateMbps}Mbps)");
 
         List<MediaItem> pendingItems;
         lock (_stateLock)
@@ -556,56 +557,127 @@ public sealed class JobQueueManager
         }
         NotifyStateChanged();
 
-        var sw = Stopwatch.StartNew();
-        int newlyProcessed = 0;
-        int workerCount = Math.Clamp(encoder.RecommendedParallelWorkers, 1, 4);
+        if (pendingItems.Count > 0)
+        {
+            // 預建全任務共用靜音音軌模板，讓所有照片切片直接執行雙無損 Stream-Copy (省去逐張重編 AAC 與啟動 ffprobe 開銷)
+            string? sharedSilentAudioPath = pendingItems.Any(x => x.Kind == MediaKind.Photo)
+                ? await _transcoder.EnsureSharedSilentAudioAsync(preset, job.PhotoDurationSeconds, jobSegmentDir, ct).ConfigureAwait(false)
+                : null;
 
-        await Parallel.ForEachAsync(pendingItems, new ParallelOptions
-        {
-            MaxDegreeOfParallelism = workerCount,
-            CancellationToken = ct
-        }, async (item, token) =>
-        {
+            var sw = Stopwatch.StartNew();
+            int newlyProcessed = 0;
+            int encodeWorkers = Math.Clamp(encoder.RecommendedParallelWorkers, 1, 4);
+            int cpuPredecodeWorkers = Math.Clamp(Environment.ProcessorCount / 3, 2, 6);
+
+            // 建立有界雙階段生產者—消費者流水線 (Bounded Channel Capacity = 6)：
+            // CPU 多核心預先在背景解碼超高畫素照片 (HEIC/RAW/40MP JPG)，GPU 雙媒體引擎零等待持續 100% 滿載編碼！
+            var channel = Channel.CreateBounded<PreparedMediaWorkItem>(new BoundedChannelOptions(6)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleWriter = false,
+                SingleReader = false
+            });
+
             try
             {
-                await _transcoder.TranscodeItemAsync(
-                    item,
-                    preset,
-                    encoder,
-                    actualUse10Bit,
-                    job.PhotoDurationSeconds,
-                    jobSegmentDir,
-                    token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception itemEx)
-            {
-                EmitLog($"[警告] 檔案處理略過 ({item.FileName})：{itemEx.Message}");
-            }
+                var producerTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Parallel.ForEachAsync(pendingItems, new ParallelOptions
+                        {
+                            MaxDegreeOfParallelism = cpuPredecodeWorkers,
+                            CancellationToken = ct
+                        }, async (item, token) =>
+                        {
+                            PreparedMediaWorkItem prepared = _transcoder.PrepareWorkItemOnCpu(item, preset, jobSegmentDir);
+                            try
+                            {
+                                await channel.Writer.WriteAsync(prepared, token).ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                SegmentTranscoderService.SafeDeleteFile(prepared.PreRenderedCanvasBmpPath);
+                                throw;
+                            }
+                        }).ConfigureAwait(false);
+                        channel.Writer.TryComplete();
+                    }
+                    catch (Exception ex)
+                    {
+                        channel.Writer.TryComplete(ex);
+                        throw;
+                    }
+                }, ct);
 
-            int doneNow = Interlocked.Increment(ref newlyProcessed);
-            lock (_stateLock)
-            {
-                RecalculateJobCounters(job);
-                double elapsedSec = Math.Max(0.1, sw.Elapsed.TotalSeconds);
-                double itemsPerSec = doneNow / elapsedSec;
-                int remaining = Math.Max(0, pendingItems.Count - doneNow);
-                string etaText = itemsPerSec > 0.01
-                    ? FormatEta(TimeSpan.FromSeconds(remaining / itemsPerSec))
-                    : "計算中";
+                var consumerTasks = Enumerable.Range(0, encodeWorkers).Select(_ => Task.Run(async () =>
+                {
+                    await foreach (PreparedMediaWorkItem work in channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+                    {
+                        MediaItem item = work.Item;
+                        try
+                        {
+                            await _transcoder.TranscodeItemAsync(
+                                item,
+                                preset,
+                                encoder,
+                                actualUse10Bit,
+                                job.PhotoDurationSeconds,
+                                jobSegmentDir,
+                                ct,
+                                work.PreRenderedCanvasBmpPath,
+                                work.PreDecodedWidth,
+                                work.PreDecodedHeight,
+                                sharedSilentAudioPath).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception itemEx)
+                        {
+                            EmitLog($"[警告] 檔案處理略過 ({item.FileName})：{itemEx.Message}");
+                        }
 
-                job.StatusDetail =
-                    $"[{encoder.FfmpegEncoderName}] 已處理 {job.CompletedItems}/{job.TotalItems} ({job.ProgressPercent:F1}%) ｜ 預估剩餘 {etaText} ｜ 目前：{item.FileName}";
+                        int doneNow = Interlocked.Increment(ref newlyProcessed);
+                        lock (_stateLock)
+                        {
+                            RecalculateJobCounters(job);
+                            double elapsedSec = Math.Max(0.1, sw.Elapsed.TotalSeconds);
+                            double itemsPerSec = doneNow / elapsedSec;
+                            int remaining = Math.Max(0, pendingItems.Count - doneNow);
+                            string etaText = itemsPerSec > 0.01
+                                ? FormatEta(TimeSpan.FromSeconds(remaining / itemsPerSec))
+                                : "計算中";
+
+                            job.StatusDetail =
+                                $"[{encoder.FfmpegEncoderName} · {preset.TargetBitrateMbps}Mbps] 已處理 {job.CompletedItems}/{job.TotalItems} ({job.ProgressPercent:F1}%) ｜ 預估剩餘 {etaText} ｜ 目前：{item.FileName}";
+                        }
+
+                        NotifyStateChanged();
+                        await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
+                    }
+                }, ct)).ToArray();
+
+                await Task.WhenAll([producerTask, .. consumerTasks]).ConfigureAwait(false);
             }
-
-            NotifyStateChanged();
-            await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
-        }).ConfigureAwait(false);
+            finally
+            {
+                // 若因暫停或取消而中斷，安全回收通道內尚未消費的預解碼畫布暫存檔
+                while (channel.Reader.TryRead(out var leftover))
+                {
+                    SegmentTranscoderService.SafeDeleteFile(leftover.PreRenderedCanvasBmpPath);
+                }
+            }
+        }
 
         ct.ThrowIfCancellationRequested();
+
+        // 清理共用靜音模板，避免殘留多餘檔案
+        foreach (string f in Directory.EnumerateFiles(jobSegmentDir, "shared_silent_*"))
+        {
+            SegmentTranscoderService.SafeDeleteFile(f);
+        }
 
         await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
 

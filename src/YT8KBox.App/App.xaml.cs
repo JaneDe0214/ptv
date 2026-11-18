@@ -37,9 +37,6 @@ public partial class App : Application
             args.Handled = true;
         };
 
-        // 背景非同步清除隨附工具與 DLL 上的網路下載封鎖標記 (Zone.Identifier)，主視窗零延遲開啟
-        _ = Task.Run(PortableEnvironment.UnblockBundledBinaries);
-
         var mainWindow = new MainWindow(IsAutoResumeLaunch);
         MainWindow = mainWindow;
         mainWindow.Show();

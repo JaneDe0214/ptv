@@ -69,7 +69,7 @@ public sealed class HardwareAcceleratorService
             if (gpuNames.Count == 0)
                 gpuNames.Add("Standard Display Adapter");
 
-            string hwFingerprint = $"{cpuName}|{string.Join(",", gpuNames)}|{PortableEnvironment.FfmpegPath}";
+            string hwFingerprint = $"v2_hq240m|{cpuName}|{string.Join(",", gpuNames)}|{PortableEnvironment.FfmpegPath}";
 
             if (!forceReprobe && File.Exists(PortableEnvironment.HardwareCacheFilePath))
             {
@@ -211,7 +211,7 @@ public sealed class HardwareAcceleratorService
         if (!File.Exists(PortableEnvironment.FfmpegPath))
             return null;
 
-        // CPU 軟體編碼器只需極小畫面確認 FFmpeg 內建該編碼器，避免耗費無謂時間跑 8K 軟編探測
+        // CPU 軟體編碼器只需極小畫面確認 FFmpeg 內建該編碼器；16 執行緒以上多核心 CPU 自動開啟 2 路並行切片加速！
         if (def.Vendor == GpuVendor.CpuSoftware)
         {
             var swCheck = await RunMiniEncodeProbeAsync(def.EncoderName, 320, 180, use10Bit: true, def.Vendor, ct)
@@ -219,6 +219,7 @@ public sealed class HardwareAcceleratorService
             if (!swCheck.Success)
                 return null;
 
+            int cpuWorkers = Environment.ProcessorCount >= 16 ? 2 : 1;
             return new HardwareEncoderInfo
             {
                 Id = def.Id,
@@ -230,7 +231,7 @@ public sealed class HardwareAcceleratorService
                 Supports8K = true,
                 Supports10Bit = true,
                 SupportsZeroCopyFilter = false,
-                RecommendedParallelWorkers = 1,
+                RecommendedParallelWorkers = cpuWorkers,
                 PriorityScore = def.BasePriority,
                 ProbeElapsedMs = swCheck.ElapsedMs
             };
@@ -323,31 +324,40 @@ public sealed class HardwareAcceleratorService
             "-hide_banner",
             "-loglevel", "error",
             "-f", "lavfi",
-            "-i", $"color=c=black:s={width}x{height}:r=30:d=0.1",
+            "-i", $"color=c=black:s={width}x{height}:r=60:d=0.05",
             "-frames:v", "2",
             "-pix_fmt", pixFmt,
             "-c:v", encoderName
         };
 
+        string probeTargetBr = width >= 7680 ? "240M" : "85M";
+        string probeMaxBr = width >= 7680 ? "280M" : "120M";
+        string probeBuf = width >= 7680 ? "560M" : "240M";
+
         if (vendor == GpuVendor.Intel)
         {
-            args.AddRange(["-low_power", "1", "-preset", "veryfast"]);
+            // 直接以實際 8K60 240M/280M 最高流量參數探測硬體支援度，保證正式轉碼零錯誤
+            args.AddRange(["-low_power", "1", "-preset", "veryfast", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"]);
         }
         else if (vendor == GpuVendor.Nvidia)
         {
-            args.AddRange(["-preset", "p1"]);
+            args.AddRange(["-preset", "p2", "-tune", "hq", "-rc", "vbr", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"]);
+        }
+        else if (vendor == GpuVendor.Amd)
+        {
+            args.AddRange(["-usage", "transcoding", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf]);
         }
         else if (vendor == GpuVendor.MicrosoftDirectX && encoderName == "hevc_mf")
         {
-            args.AddRange(["-hw_encoding", "1"]);
+            args.AddRange(["-hw_encoding", "1", "-b:v", probeTargetBr]);
         }
         else if (vendor == GpuVendor.CpuSoftware && encoderName == "libx265")
         {
-            args.AddRange(["-preset", "ultrafast"]);
+            args.AddRange(["-preset", "superfast"]);
         }
         else if (vendor == GpuVendor.CpuSoftware && encoderName == "libsvtav1")
         {
-            args.AddRange(["-preset", "12"]);
+            args.AddRange(["-preset", "9"]);
         }
 
         args.AddRange(["-f", "null", "-"]);

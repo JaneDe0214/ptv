@@ -220,24 +220,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private bool _autoStartWindowsLogin;
-    public bool AutoStartWindowsLogin
-    {
-        get => _autoStartWindowsLogin;
-        set
-        {
-            if (_autoStartWindowsLogin != value)
-            {
-                string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "YT8KBox.exe");
-                if (PortableEnvironment.SetAutoStartOnBoot(value, exePath))
-                {
-                    _autoStartWindowsLogin = value;
-                    OnPropertyChanged();
-                }
-            }
-        }
-    }
-
     private bool _cleanCacheOnComplete = true;
     public bool CleanCacheOnComplete
     {
@@ -352,7 +334,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         _autoResumeOnStartup = _queueManager.Settings.AutoResumeQueueOnStartup;
         _cleanCacheOnComplete = _queueManager.Settings.CleanSegmentCacheAfterMerge;
-        _autoStartWindowsLogin = PortableEnvironment.IsAutoStartOnBootEnabled();
         _photoDurationText = Math.Clamp(_queueManager.Settings.DefaultPhotoDurationSeconds, 0.5, 600.0)
             .ToString("0.#", CultureInfo.InvariantCulture);
 
@@ -362,7 +343,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         OnPropertyChanged(nameof(AutoResumeOnStartup));
         OnPropertyChanged(nameof(CleanCacheOnComplete));
-        OnPropertyChanged(nameof(AutoStartWindowsLogin));
         OnPropertyChanged(nameof(PhotoDurationText));
 
         SyncJobRowsFromManager();

@@ -202,12 +202,7 @@
                                           Foreground="{StaticResource TextPrimaryBrush}"
                                           FontSize="12.5"
                                           Margin="0,0,0,8"
-                                          Content="開啟程式時自動接續上次未完成的工作佇列"/>
-                                <CheckBox IsChecked="{Binding AutoStartWindowsLogin}"
-                                          Foreground="{StaticResource TextPrimaryBrush}"
-                                          FontSize="12.5"
-                                          Margin="0,0,0,8"
-                                          Content="Windows 重開機登入後自動啟動接續任務（免管理員權限）"/>
+                                          Content="重開機後開啟程式時，自動從上次斷點接續未完成的工作佇列"/>
                                 <CheckBox IsChecked="{Binding CleanCacheOnComplete}"
                                           Foreground="{StaticResource TextPrimaryBrush}"
                                           FontSize="12.5"
