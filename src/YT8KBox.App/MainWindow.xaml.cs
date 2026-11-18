@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
+using YT8KBox.App.Services;
 using YT8KBox.App.ViewModels;
 using YT8KBox.Core.Services;
 
@@ -26,6 +27,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         ClampWindowSizeToWorkArea();
         DataContext = _vm;
+        SourceInitialized += (_, _) => ThemeManager.SyncWindowNativeTitleBar(this, ThemeManager.IsEffectiveDark);
         Loaded += MainWindow_Loaded;
     }
 

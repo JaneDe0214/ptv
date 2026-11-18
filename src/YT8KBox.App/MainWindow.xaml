@@ -7,8 +7,8 @@
         MinWidth="980"
         MinHeight="620"
         WindowStartupLocation="CenterScreen"
-        Background="{StaticResource BgPrimaryBrush}"
-        Foreground="{StaticResource TextPrimaryBrush}"
+        Background="{DynamicResource BgPrimaryBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         FontFamily="Microsoft JhengHei UI, Segoe UI"
         AllowDrop="True"
         DragOver="Window_DragOver"
@@ -22,58 +22,65 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 頂部品牌與 GPU 硬體加速狀態列（自適應高 DPI 縮放不擠壓） -->
+        <!-- 頂部品牌、GPU 硬體加速狀態與深淺主題切換列（自適應高 DPI 縮放不擠壓） -->
         <Border Grid.Row="0"
-                Background="{StaticResource BgCardBrush}"
-                BorderBrush="{StaticResource BorderSubtleBrush}"
+                Background="{DynamicResource BgCardBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
                 BorderThickness="1"
                 CornerRadius="10"
                 Padding="16,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="12"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Vertical">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Background="#2563EB" CornerRadius="6" Padding="8,3" Margin="0,0,10,0">
-                            <TextBlock Text="8K ULTRA BOX" FontWeight="Bold" FontSize="11.5" Foreground="White"/>
+                        <Border Background="{DynamicResource AccentPrimaryBrush}" CornerRadius="6" Padding="8,3" Margin="0,0,10,0">
+                            <TextBlock Text="8K ULTRA BOX" FontWeight="Bold" FontSize="11.5" Foreground="#FFFFFF"/>
                         </Border>
                         <TextBlock Text="YouTube 8K 極致保真影音典藏箱"
                                    FontSize="19"
                                    FontWeight="Bold"
                                    TextTrimming="CharacterEllipsis"
-                                   Foreground="{StaticResource TextPrimaryBrush}"/>
+                                   Foreground="{DynamicResource TextPrimaryBrush}"/>
                     </StackPanel>
                     <TextBlock Text="零裁切零拉伸原比例保真 · 跨時區拍攝時間順序排列 · 十進位 256GB / 12小時智慧分 Part · 5,000字時間導航自動產生"
                                FontSize="12"
                                TextTrimming="CharacterEllipsis"
-                               Foreground="{StaticResource TextSecondaryBrush}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
                                Margin="0,4,0,0"/>
                 </StackPanel>
 
-                <!-- 右側 GPU 硬體晶片狀態徽章 -->
+                <!-- 右側 GPU 硬體晶片狀態徽章 + 重新檢測 + 深淺主題選擇器 -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Background="#0D2818"
-                            BorderBrush="#10B981"
+                    <Border Background="{DynamicResource HwBadgeBgBrush}"
+                            BorderBrush="{DynamicResource HwBadgeBorderBrush}"
                             BorderThickness="1"
                             CornerRadius="6"
-                            Padding="11,6"
+                            Padding="10,6"
                             Margin="0,0,8,0">
                         <TextBlock Text="{Binding HardwareBadgeText}"
                                    FontSize="12"
                                    FontWeight="SemiBold"
-                                   Foreground="#34D399"
-                                   MaxWidth="470"
+                                   Foreground="{DynamicResource HwBadgeTextBrush}"
+                                   MaxWidth="340"
                                    TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding HardwareBadgeText}"/>
                     </Border>
                     <Button Content="重新檢測硬體"
                             IsEnabled="{Binding CanReprobeHardware}"
                             Style="{StaticResource ModernButtonStyle}"
+                            Margin="0,0,8,0"
                             Click="BtnReprobeHardware_Click"/>
+                    <ComboBox Width="156"
+                              Style="{StaticResource ModernComboBoxStyle}"
+                              ItemsSource="{Binding ThemeOptions}"
+                              SelectedItem="{Binding SelectedThemeOption}"
+                              DisplayMemberPath="DisplayLabel"
+                              ToolTip="{Binding SelectedThemeTooltip}"/>
                 </StackPanel>
             </Grid>
         </Border>
@@ -88,14 +95,15 @@
 
             <!-- 左欄：建立箱子任務與硬體加速設定 -->
             <Border Grid.Column="0"
-                    Background="{StaticResource BgCardBrush}"
-                    BorderBrush="{StaticResource BorderSubtleBrush}"
+                    Background="{DynamicResource BgCardBrush}"
+                    BorderBrush="{DynamicResource BorderSubtleBrush}"
                     BorderThickness="1"
                     CornerRadius="10"
                     Padding="16">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <TextBlock Text="1. 選擇照片與影片來源資料夾（支援拖放資料夾至此視窗）"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,5"/>
@@ -116,6 +124,7 @@
                         </Grid>
 
                         <TextBlock Text="2. 輸出儲存資料夾（產出 8K 影片箱與 YouTube 說明導航檔）"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,5"/>
@@ -136,6 +145,7 @@
                         </Grid>
 
                         <TextBlock Text="3. 製作畫質與音質選項（預設自動選取最高畫質上限）"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,5"/>
@@ -147,11 +157,12 @@
                                   Margin="0,0,0,5"/>
                         <TextBlock Text="{Binding SelectedPresetSubtitle}"
                                    FontSize="11.5"
-                                   Foreground="#58A6FF"
+                                   Foreground="{DynamicResource TextAccentInfoBrush}"
                                    TextWrapping="Wrap"
                                    Margin="2,0,0,14"/>
 
                         <TextBlock Text="4. GPU 晶片硬體加速引擎（Intel 255H / 14700K 深度最佳化）"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,5"/>
@@ -163,6 +174,7 @@
                                   Margin="0,0,0,14"/>
 
                         <TextBlock Text="5. 箱子時間與 YouTube 自動分 Part 規則"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
                                    Margin="0,0,0,6"/>
@@ -177,29 +189,29 @@
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="單張照片秒數" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Text="單張照片秒數" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
                                 <TextBox Style="{StaticResource ModernTextBoxStyle}"
                                          Text="{Binding PhotoDurationText, UpdateSourceTrigger=PropertyChanged}"
                                          ToolTip="每張靜態照片在影片箱中的停留秒數（0.5 ～ 600 秒）"/>
                             </StackPanel>
 
                             <StackPanel Grid.Column="2">
-                                <TextBlock Text="單 Part 時長(小時)" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Text="單 Part 時長(小時)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
                                 <TextBox Style="{StaticResource ModernTextBoxStyle}"
                                          Text="{Binding MaxPartHoursText, UpdateSourceTrigger=PropertyChanged}"
                                          ToolTip="YouTube 硬上限為 12 小時，預設 11.9 小時預留封裝緩衝"/>
                             </StackPanel>
 
                             <StackPanel Grid.Column="4">
-                                <TextBlock Text="單 Part 容量(GB)" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Text="單 Part 容量(GB)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
                                 <TextBox Style="{StaticResource ModernTextBoxStyle}"
                                          Text="{Binding MaxPartGbText, UpdateSourceTrigger=PropertyChanged}"
                                          ToolTip="YouTube 硬上限為十進位 256 GB (256,000,000,000 Bytes ≈ 238.4 GiB)，預設 250 GB 預留封裝緩衝"/>
                             </StackPanel>
                         </Grid>
 
-                        <Border Background="#0D1117"
-                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                        <Border Background="{DynamicResource BgSubtleSurfaceBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}"
                                 BorderThickness="1"
                                 CornerRadius="8"
                                 Padding="11,9"
@@ -230,7 +242,7 @@
 
                         <TextBlock Text="支援格式：HEIC / HEIF / HIF / AVIF / RAW(CR3,NEF,ARW,DNG,3FR) / JXL / 動態GIF·WebP·APNG / PNG / PSD / TIFF / JPG 照片；HEVC(H.265 10-bit/HDR) / AV1 / ProRes / MP4 / MOV / MKV / AVI / MTS 等全系列影片。"
                                    FontSize="11"
-                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   Foreground="{DynamicResource TextMutedBrush}"
                                    TextWrapping="Wrap"
                                    Margin="2,12,0,0"/>
                     </StackPanel>
@@ -247,8 +259,8 @@
 
                 <!-- 多工作佇列與暫停/接續控制中心 -->
                 <Border Grid.Row="0"
-                        Background="{StaticResource BgCardBrush}"
-                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                        Background="{DynamicResource BgCardBrush}"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}"
                         BorderThickness="1"
                         CornerRadius="10"
                         Padding="14">
@@ -267,13 +279,14 @@
 
                             <StackPanel Orientation="Vertical" VerticalAlignment="Center" Margin="0,0,8,0">
                                 <TextBlock Text="多工作排程佇列（支援隨時暫停、關機重開接續）"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                            FontSize="14.5"
                                            FontWeight="Bold"
                                            TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="點選下方任一任務可即時檢視進度與產出的各 Part 時間導航目錄"
                                            FontSize="11.5"
                                            TextTrimming="CharacterEllipsis"
-                                           Foreground="{StaticResource TextSecondaryBrush}"/>
+                                           Foreground="{DynamicResource TextSecondaryBrush}"/>
                             </StackPanel>
 
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -317,8 +330,8 @@
                             <ListBox ItemsSource="{Binding JobRows}"
                                      SelectedItem="{Binding SelectedJobRow}"
                                      ItemContainerStyle="{StaticResource ModernListBoxItemStyle}"
-                                     Background="#0D1117"
-                                     BorderBrush="{StaticResource BorderSubtleBrush}"
+                                     Background="{DynamicResource BgSubtleSurfaceBrush}"
+                                     BorderBrush="{DynamicResource BorderSubtleBrush}"
                                      BorderThickness="1"
                                      Padding="4"
                                      HorizontalContentAlignment="Stretch"
@@ -351,14 +364,14 @@
                                                     <TextBlock Text="{Binding StatusBadgeText}"
                                                                FontSize="11.5"
                                                                FontWeight="SemiBold"
-                                                               Foreground="White"/>
+                                                               Foreground="#FFFFFF"/>
                                                 </Border>
 
                                                 <TextBlock Grid.Column="1"
                                                            Text="{Binding Title}"
                                                            FontSize="13.5"
                                                            FontWeight="Bold"
-                                                           Foreground="#F0F6FC"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                                            VerticalAlignment="Center"
                                                            TextTrimming="CharacterEllipsis"
                                                            ToolTip="{Binding SourceFolder}"/>
@@ -367,7 +380,7 @@
                                                            Text="{Binding ProgressLabel}"
                                                            FontSize="12"
                                                            FontWeight="SemiBold"
-                                                           Foreground="#58A6FF"
+                                                           Foreground="{DynamicResource TextAccentInfoBrush}"
                                                            Margin="8,0,0,0"
                                                            VerticalAlignment="Center"/>
                                             </Grid>
@@ -375,7 +388,7 @@
                                             <TextBlock Grid.Row="2"
                                                        Text="{Binding PresetSummary}"
                                                        FontSize="11"
-                                                       Foreground="#6E7681"
+                                                       Foreground="{DynamicResource TextMutedBrush}"
                                                        TextTrimming="CharacterEllipsis"
                                                        ToolTip="{Binding SourceFolder}"/>
 
@@ -384,14 +397,14 @@
                                                          Maximum="100"
                                                          Value="{Binding ProgressPercent, Mode=OneWay}"
                                                          Height="7"
-                                                         Background="#0D1117"
-                                                         Foreground="#2563EB"
+                                                         Background="{DynamicResource ProgressTrackBrush}"
+                                                         Foreground="{DynamicResource AccentPrimaryBrush}"
                                                          BorderThickness="0"/>
 
                                             <TextBlock Grid.Row="6"
                                                        Text="{Binding StatusDetail}"
                                                        FontSize="11.5"
-                                                       Foreground="#8B949E"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
                                                        TextTrimming="CharacterEllipsis"
                                                        ToolTip="{Binding StatusDetail}"/>
                                         </Grid>
@@ -407,11 +420,11 @@
                                 <TextBlock Text="📂 目前排程佇列尚無工作任務"
                                            FontSize="14.5"
                                            FontWeight="SemiBold"
-                                           Foreground="#8B949E"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
                                            HorizontalAlignment="Center"/>
                                 <TextBlock Text="請從左側選擇資料夾，或直接將一個或多個相簿資料夾拖放進本視窗"
                                            FontSize="12"
-                                           Foreground="#6E7681"
+                                           Foreground="{DynamicResource TextMutedBrush}"
                                            HorizontalAlignment="Center"
                                            Margin="0,6,0,0"/>
                             </StackPanel>
@@ -421,8 +434,8 @@
 
                 <!-- 下半部：5,000字內 YouTube 時間導航目錄預覽 & 執行日誌分頁 -->
                 <Border Grid.Row="2"
-                        Background="{StaticResource BgCardBrush}"
-                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                        Background="{DynamicResource BgCardBrush}"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}"
                         BorderThickness="1"
                         CornerRadius="10"
                         Padding="14">
@@ -437,7 +450,7 @@
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
 
-                                <!-- 第一列：分卷選擇與操作按鈕（雙列分離設計，高 DPI 小螢幕絕不互撞裁切） -->
+                                <!-- 第一列：分卷選擇與操作按鈕 -->
                                 <Grid Grid.Row="0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -446,7 +459,10 @@
                                     </Grid.ColumnDefinitions>
 
                                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Text="選擇分卷：" VerticalAlignment="Center" Foreground="#F0F6FC" Margin="0,0,6,0"/>
+                                        <TextBlock Text="選擇分卷："
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                                   Margin="0,0,6,0"/>
                                         <ComboBox Width="175"
                                                   IsEnabled="{Binding HasSelectedJobParts}"
                                                   Style="{StaticResource ModernComboBoxStyle}"
@@ -476,8 +492,9 @@
                                 <!-- 第二列：完整顯示容量 (GB / GiB)、時長與字數統計 -->
                                 <TextBlock Grid.Row="2"
                                            Text="{Binding SelectedPartSummary}"
-                                           Foreground="#34D399"
+                                           Foreground="{DynamicResource TextSuccessStrongBrush}"
                                            FontSize="12"
+                                           FontWeight="SemiBold"
                                            TextTrimming="CharacterEllipsis"
                                            ToolTip="{Binding SelectedPartSummary}"/>
 

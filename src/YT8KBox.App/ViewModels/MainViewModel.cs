@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
+using YT8KBox.App.Services;
 using YT8KBox.Core.Models;
 using YT8KBox.Core.Services;
 
@@ -13,6 +14,12 @@ namespace YT8KBox.App.ViewModels;
 public sealed class EncoderChoiceOption
 {
     public string Id { get; init; } = string.Empty;
+    public string DisplayLabel { get; init; } = string.Empty;
+}
+
+public sealed class ThemeChoiceOption
+{
+    public AppThemePreference Preference { get; init; }
     public string DisplayLabel { get; init; } = string.Empty;
 }
 
@@ -51,10 +58,10 @@ public sealed class JobRowViewModel : INotifyPropertyChanged
     public string StatusBadgeColor => Model.Status switch
     {
         JobStatus.Processing or JobStatus.Scanning or JobStatus.Merging => "#2563EB",
-        JobStatus.Completed => "#059669",
-        JobStatus.Paused => "#D97706",
+        JobStatus.Completed => "#047857",
+        JobStatus.Paused => "#B45309",
         JobStatus.Failed => "#DC2626",
-        _ => "#4B5563"
+        _ => "#475569"
     };
 
     public void Refresh()
@@ -85,9 +92,48 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _isProbingHardware;
 
     public IReadOnlyList<QualityPreset> QualityPresets => QualityPreset.AllPresets;
+    public IReadOnlyList<ThemeChoiceOption> ThemeOptions { get; } =
+    [
+        new() { Preference = AppThemePreference.System, DisplayLabel = "🖥️ 主題：跟隨裝置" },
+        new() { Preference = AppThemePreference.Dark,   DisplayLabel = "🌙 主題：深色模式" },
+        new() { Preference = AppThemePreference.Light,  DisplayLabel = "☀️ 主題：淺色模式" }
+    ];
     public ObservableCollection<EncoderChoiceOption> EncoderOptions { get; } = [];
     public ObservableCollection<JobRowViewModel> JobRows { get; } = [];
     public ObservableCollection<PartResult> SelectedJobParts { get; } = [];
+
+    private ThemeChoiceOption _selectedThemeOption;
+    public ThemeChoiceOption SelectedThemeOption
+    {
+        get => _selectedThemeOption;
+        set
+        {
+            if (_selectedThemeOption != value && value != null)
+            {
+                _selectedThemeOption = value;
+                OnPropertyChanged();
+                ThemeManager.ApplyTheme(value.Preference);
+                OnPropertyChanged(nameof(SelectedThemeTooltip));
+                _queueManager.Settings.ThemeMode = ThemeManager.ToSettingString(value.Preference);
+                _queueManager.SaveSettings();
+            }
+        }
+    }
+
+    public string SelectedThemeTooltip
+    {
+        get
+        {
+            string activeLabel = ThemeManager.IsEffectiveDark ? "深色模式" : "淺色模式";
+            return SelectedThemeOption.Preference switch
+            {
+                AppThemePreference.System => $"介面主題：預設自動跟隨 Windows 裝置設定（目前已自動套用「{activeLabel}」）",
+                AppThemePreference.Dark => "介面主題：已手動鎖定「深色模式」",
+                AppThemePreference.Light => "介面主題：已手動鎖定「淺色模式」（所有文字皆經高對比調校）",
+                _ => $"介面主題：{activeLabel}"
+            };
+        }
+    }
 
     private QualityPreset _selectedPreset = QualityPreset.Default; // 開啟預設自動選擇最高畫質選項
     public QualityPreset SelectedPreset
@@ -411,6 +457,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _queueManager.StateChanged += OnQueueManagerStateChanged;
         _queueManager.LogEmitted += OnLogEmitted;
 
+        _selectedThemeOption = ThemeOptions.FirstOrDefault(t => t.Preference == ThemeManager.CurrentPreference) ?? ThemeOptions[0];
+        ThemeManager.EffectiveThemeChanged += _ =>
+        {
+            Application.Current?.Dispatcher.BeginInvoke(() => OnPropertyChanged(nameof(SelectedThemeTooltip)));
+        };
+
         EncoderOptions.Add(new EncoderChoiceOption
         {
             Id = "auto",
@@ -422,6 +474,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public async Task InitializeAsync(bool launchedFromWindowsStartup)
     {
         await _queueManager.InitializeAsync();
+
+        AppThemePreference savedTheme = ThemeManager.ParsePreference(_queueManager.Settings.ThemeMode);
+        var matchedThemeOpt = ThemeOptions.FirstOrDefault(t => t.Preference == savedTheme) ?? ThemeOptions[0];
+        _selectedThemeOption = matchedThemeOpt;
+        ThemeManager.ApplyTheme(matchedThemeOpt.Preference);
+        OnPropertyChanged(nameof(SelectedThemeOption));
+        OnPropertyChanged(nameof(SelectedThemeTooltip));
 
         _autoResumeOnStartup = _queueManager.Settings.AutoResumeQueueOnStartup;
         _cleanCacheOnComplete = _queueManager.Settings.CleanSegmentCacheAfterMerge;

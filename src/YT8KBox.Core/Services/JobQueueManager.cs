@@ -12,6 +12,7 @@ public sealed class AppPersistedSettings
     public double DefaultMaxPartHours { get; set; } = 11.9;
     public double DefaultMaxPartGb { get; set; } = 250.0;
     public string PreferredEncoderId { get; set; } = "auto";
+    public string ThemeMode { get; set; } = "System";
     public bool AutoResumeQueueOnStartup { get; set; } = true;
     public bool CleanSegmentCacheAfterMerge { get; set; } = true;
     public bool WasManuallyPaused { get; set; }

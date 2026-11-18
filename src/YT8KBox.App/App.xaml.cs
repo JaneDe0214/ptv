@@ -2,6 +2,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using YT8KBox.App.Services;
 using YT8KBox.Core.Services;
 
 namespace YT8KBox.App;
@@ -43,6 +44,9 @@ public partial class App : Application
             // 若受限環境無法建立命名 Mutex，允許正常啟動
         }
 
+        // 於建立視窗前先行載入主題（預設自動跟隨 Windows 裝置深淺色主題），達成首幀零閃爍！
+        ThemeManager.InitializeEarlyBeforeWindowShow();
+
         IsAutoResumeLaunch = e.Args.Any(a => a.Equals("--autoresume", StringComparison.OrdinalIgnoreCase));
 
         DispatcherUnhandledException += (_, args) =>
@@ -79,6 +83,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        ThemeManager.StopWatchingSystemTheme();
+
         if (_singleInstanceMutex != null)
         {
             try
