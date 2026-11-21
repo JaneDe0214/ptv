@@ -55,6 +55,7 @@ public sealed class MediaItem
     public string ColorTransfer { get; set; } = string.Empty;
     public string ColorPrimaries { get; set; } = string.Empty;
     public string ColorSpace { get; set; } = string.Empty;
+    public string ColorRange { get; set; } = string.Empty;
 
     // 超長單一影片自動切分子區間支援（預設 null 代表完整檔案）
     public double? ClipStartSeconds { get; set; }

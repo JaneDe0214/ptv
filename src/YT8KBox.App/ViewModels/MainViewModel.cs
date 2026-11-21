@@ -90,6 +90,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _isOutputFolderUserModified;
     private bool _suppressOutputUserModifiedFlag;
     private bool _isProbingHardware;
+    private bool _isQueueControlBusy;
+    private bool _isClosing;
 
     public IReadOnlyList<QualityPreset> QualityPresets => QualityPreset.AllPresets;
     public IReadOnlyList<ThemeChoiceOption> ThemeOptions { get; } =
@@ -114,8 +116,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged();
                 ThemeManager.ApplyTheme(value.Preference);
                 OnPropertyChanged(nameof(SelectedThemeTooltip));
-                _queueManager.Settings.ThemeMode = ThemeManager.ToSettingString(value.Preference);
-                _queueManager.SaveSettings();
+                _queueManager.UpdateSettings(s => s.ThemeMode = ThemeManager.ToSettingString(value.Preference));
             }
         }
     }
@@ -165,8 +166,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(SelectedEncoderTooltip));
                 if (value != null)
                 {
-                    _queueManager.Settings.PreferredEncoderId = value.Id;
-                    _queueManager.SaveSettings();
+                    _queueManager.UpdateSettings(s => s.PreferredEncoderId = value.Id);
                 }
             }
         }
@@ -227,29 +227,32 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private void TryAutoDeriveOutputFolderFromSource(string sourceCandidate)
+    private static string? TryComputeDerivedOutputFolder(string sourceCandidate)
     {
         try
         {
             string clean = PortableEnvironment.StripExtendedPrefix(sourceCandidate);
             if (!Directory.Exists(PortableEnvironment.ToExtendedSyntaxPath(clean)))
-                return;
+                return null;
 
             string norm = PortableEnvironment.NormalizeDirectoryPath(clean);
             string? parent = Path.GetDirectoryName(norm);
-            if (!string.IsNullOrWhiteSpace(parent))
-            {
-                SetOutputFolderAuto(Path.Combine(parent, "YT8KBox_Output"));
-            }
-            else
-            {
-                // 若使用者選取整個 D:\ 磁碟根目錄，預設輸出至 D:\YT8KBox_Output（scanner 會自動排除此輸出資料夾）
-                SetOutputFolderAuto(Path.Combine(norm, "YT8KBox_Output"));
-            }
+            return !string.IsNullOrWhiteSpace(parent)
+                ? Path.Combine(parent, "YT8KBox_Output")
+                : Path.Combine(norm, "YT8KBox_Output");
         }
         catch
         {
-            // Ignore partial typing
+            return null;
+        }
+    }
+
+    private void TryAutoDeriveOutputFolderFromSource(string sourceCandidate)
+    {
+        string? derived = TryComputeDerivedOutputFolder(sourceCandidate);
+        if (!string.IsNullOrWhiteSpace(derived))
+        {
+            SetOutputFolderAuto(derived);
         }
     }
 
@@ -305,8 +308,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             {
                 _autoResumeOnStartup = value;
                 OnPropertyChanged();
-                _queueManager.Settings.AutoResumeQueueOnStartup = value;
-                _queueManager.SaveSettings();
+                _queueManager.UpdateSettings(s => s.AutoResumeQueueOnStartup = value);
             }
         }
     }
@@ -321,8 +323,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             {
                 _cleanCacheOnComplete = value;
                 OnPropertyChanged();
-                _queueManager.Settings.CleanSegmentCacheAfterMerge = value;
-                _queueManager.SaveSettings();
+                _queueManager.UpdateSettings(s => s.CleanSegmentCacheAfterMerge = value);
             }
         }
     }
@@ -341,7 +342,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    public bool CanReprobeHardware => !_isProbingHardware;
+    public bool CanReprobeHardware => !_isProbingHardware && !_isClosing;
+
+    public bool IsQueueControlBusy
+    {
+        get => _isQueueControlBusy;
+        private set
+        {
+            if (_isQueueControlBusy != value)
+            {
+                _isQueueControlBusy = value;
+                OnPropertyChanged();
+                NotifyCommandStatesChanged();
+            }
+        }
+    }
+
+    public bool CanAddAndStart => !_isQueueControlBusy && !_isClosing;
+    public bool CanEnqueueJob => !_isClosing;
 
     private JobRowViewModel? _selectedJobRow;
     public JobRowViewModel? SelectedJobRow
@@ -381,16 +399,22 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public Visibility EmptyQueueVisibility => JobRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public bool CanStartQueue =>
+        !_isClosing &&
+        !_isQueueControlBusy &&
         !IsQueueRunning &&
         JobRows.Any(r => r.Model.Status is JobStatus.Pending or JobStatus.Paused);
 
-    public bool CanPauseQueue => IsQueueRunning;
+    public bool CanPauseQueue =>
+        !_isClosing &&
+        !_isQueueControlBusy &&
+        IsQueueRunning;
 
     public bool CanMoveUp
     {
         get
         {
-            if (SelectedJobRow == null || SelectedJobRow.IsActivelyRunning) return false;
+            if (_isClosing || _isQueueControlBusy || SelectedJobRow == null || SelectedJobRow.IsActivelyRunning)
+                return false;
             int idx = JobRows.IndexOf(SelectedJobRow);
             return idx > 0 && !JobRows[idx - 1].IsActivelyRunning;
         }
@@ -400,18 +424,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         get
         {
-            if (SelectedJobRow == null || SelectedJobRow.IsActivelyRunning) return false;
+            if (_isClosing || _isQueueControlBusy || SelectedJobRow == null || SelectedJobRow.IsActivelyRunning)
+                return false;
             int idx = JobRows.IndexOf(SelectedJobRow);
             return idx >= 0 && idx < JobRows.Count - 1 && !JobRows[idx + 1].IsActivelyRunning;
         }
     }
 
     public bool CanRetryJob =>
+        !_isClosing &&
+        !_isQueueControlBusy &&
         SelectedJobRow != null &&
         !SelectedJobRow.IsActivelyRunning &&
         (SelectedJobRow.Model.Status == JobStatus.Failed || SelectedJobRow.Model.FailedItems > 0);
 
-    public bool CanRemoveJob => SelectedJobRow != null;
+    public bool CanRemoveJob =>
+        !_isClosing &&
+        !_isQueueControlBusy &&
+        SelectedJobRow != null;
 
     public string SelectedPartSummary
     {
@@ -454,14 +484,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public MainViewModel()
     {
         _queueManager = new JobQueueManager(_hwService);
+        // 預先同步載入持久化設定，防止 InitializeAsync 完成前任何 UI 變更將預設值寫回覆蓋 app_settings.json
+        _queueManager.LoadSettings();
+
         _queueManager.StateChanged += OnQueueManagerStateChanged;
         _queueManager.LogEmitted += OnLogEmitted;
 
         _selectedThemeOption = ThemeOptions.FirstOrDefault(t => t.Preference == ThemeManager.CurrentPreference) ?? ThemeOptions[0];
-        ThemeManager.EffectiveThemeChanged += _ =>
-        {
-            Application.Current?.Dispatcher.BeginInvoke(() => OnPropertyChanged(nameof(SelectedThemeTooltip)));
-        };
+        ThemeManager.EffectiveThemeChanged += OnEffectiveThemeChanged;
 
         EncoderOptions.Add(new EncoderChoiceOption
         {
@@ -469,6 +499,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
             DisplayLabel = "⚡ 自動最佳晶片硬體加速（優先 Intel / NVIDIA / AMD，不支援則自動 CPU 軟編）"
         });
         _selectedEncoderOption = EncoderOptions[0];
+    }
+
+    private void OnEffectiveThemeChanged(bool _)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() => OnPropertyChanged(nameof(SelectedThemeTooltip)));
+    }
+
+    public void MarkClosing()
+    {
+        if (!_isClosing)
+        {
+            _isClosing = true;
+            OnPropertyChanged(nameof(CanReprobeHardware));
+            NotifyCommandStatesChanged();
+        }
     }
 
     public async Task InitializeAsync(bool launchedFromWindowsStartup)
@@ -486,19 +531,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _cleanCacheOnComplete = _queueManager.Settings.CleanSegmentCacheAfterMerge;
         _photoDurationText = Math.Clamp(_queueManager.Settings.DefaultPhotoDurationSeconds, 0.5, 600.0)
             .ToString("0.#", CultureInfo.InvariantCulture);
-        _maxPartHoursText = Math.Clamp(_queueManager.Settings.DefaultMaxPartHours, 0.1, 11.92)
+        _maxPartHoursText = Math.Clamp(_queueManager.Settings.DefaultMaxPartHours, 0.02, 11.91)
             .ToString("0.##", CultureInfo.InvariantCulture);
-        _maxPartGbText = Math.Clamp(_queueManager.Settings.DefaultMaxPartGb, 0.1, 254.0)
-            .ToString("0.#", CultureInfo.InvariantCulture);
+        _maxPartGbText = Math.Clamp(_queueManager.Settings.DefaultMaxPartGb, 0.05, 254.0)
+            .ToString("0.##", CultureInfo.InvariantCulture);
 
         if (!string.IsNullOrWhiteSpace(_queueManager.Settings.DefaultOutputRoot))
         {
-            OutputFolderPath = _queueManager.Settings.DefaultOutputRoot;
-            _isOutputFolderUserModified = false; // 允許使用者選取其他硬碟來源資料夾時智慧切換至同硬碟，除非本工作階段手動修改
+            SetOutputFolderAuto(_queueManager.Settings.DefaultOutputRoot);
+            _isOutputFolderUserModified = _queueManager.Settings.IsCustomOutputRoot;
         }
         else
         {
             SetOutputFolderAuto(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "YT8KBox_Output"));
+            _isOutputFolderUserModified = false;
         }
 
         OnPropertyChanged(nameof(AutoResumeOnStartup));
@@ -524,13 +570,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (hasUnfinished && !_queueManager.Settings.WasManuallyPaused && (launchedFromWindowsStartup || AutoResumeOnStartup))
         {
             OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] 偵測到上次未完成的工作佇列，已自動啟動斷點接續！");
-            _queueManager.StartOrResumeQueue();
+            await StartOrResumeQueueAsync();
         }
     }
 
     public async Task RefreshHardwareCapabilitiesAsync(bool forceReprobe)
     {
-        if (_isProbingHardware)
+        if (_isProbingHardware || _isClosing)
             return;
 
         _isProbingHardware = true;
@@ -626,16 +672,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
         string normalizedHours = MaxPartHoursText.Trim().Replace('，', '.').Replace(',', '.');
         if (!double.TryParse(normalizedHours, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxHours) ||
             !double.IsFinite(maxHours) ||
-            maxHours <= 0.01 || maxHours > 11.95)
+            maxHours < 0.02 || maxHours > 11.91)
         {
-            validationError = "單一 Part 時長上限請輸入 0.02 ～ 11.95 小時之間的數值（嚴格低於 YouTube 12 小時硬上限）。";
+            validationError = "單一 Part 時長上限請輸入 0.02 ～ 11.91 小時之間的數值（嚴格低於 YouTube 12 小時硬上限）。";
             return false;
         }
 
         string normalizedGb = MaxPartGbText.Trim().Replace('，', '.').Replace(',', '.');
         if (!double.TryParse(normalizedGb, NumberStyles.Float, CultureInfo.InvariantCulture, out double maxGb) ||
             !double.IsFinite(maxGb) ||
-            maxGb <= 0.05 || maxGb > 254.0)
+            maxGb < 0.05 || maxGb > 254.0)
         {
             validationError = "單一 Part 容量上限請輸入 0.05 ～ 254 GB 之間的數值（YouTube 硬上限為十進位 256 GB = 256,000,000,000 Bytes ≈ 238.4 GiB）。";
             return false;
@@ -645,6 +691,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
         // 採用十進位 GB (1 GB = 1,000,000,000 Bytes) 精確對齊 YouTube 上傳限制！
         maxBytes = Math.Min(BoxJob.SafeHardMaxPartBytes, (long)(maxGb * 1_000_000_000.0));
         return true;
+    }
+
+    public async Task<(bool Ok, string Error)> AddJobFromInputsAsync(bool startImmediately)
+    {
+        if (!AddSpecificFolderJob(SourceFolderPath, startImmediately: false, out string err))
+        {
+            return (false, err);
+        }
+
+        if (startImmediately)
+        {
+            await StartOrResumeQueueAsync();
+        }
+
+        return (true, string.Empty);
     }
 
     public bool AddJobFromInputs(bool startImmediately, out string validationError) =>
@@ -665,15 +726,34 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return false;
         }
 
-        _queueManager.Settings.DefaultOutputRoot = OutputFolderPath;
-        _queueManager.Settings.DefaultPhotoDurationSeconds = photoSec;
-        _queueManager.Settings.DefaultMaxPartHours = Math.Round(maxDurSec / 3600.0, 2);
-        _queueManager.Settings.DefaultMaxPartGb = Math.Round(maxBytes / 1_000_000_000.0, 2);
-        _queueManager.SaveSettings();
+        // 當使用者未手動鎖定自訂輸出路徑時，針對每一個來源資料夾自動推算其所在磁碟之輸出目錄（支援跨磁碟多資料夾拖放）
+        string effectiveOutputFolder = OutputFolderPath;
+        if (!_isOutputFolderUserModified)
+        {
+            string? derivedForThisFolder = TryComputeDerivedOutputFolder(cleanedSource);
+            if (!string.IsNullOrWhiteSpace(derivedForThisFolder))
+            {
+                effectiveOutputFolder = derivedForThisFolder;
+                if (string.Equals(cleanedSource, PortableEnvironment.StripExtendedPrefix(SourceFolderPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    SetOutputFolderAuto(derivedForThisFolder);
+                }
+            }
+        }
+
+        bool isCustomOutput = _isOutputFolderUserModified;
+        _queueManager.UpdateSettings(s =>
+        {
+            s.DefaultOutputRoot = effectiveOutputFolder;
+            s.IsCustomOutputRoot = isCustomOutput;
+            s.DefaultPhotoDurationSeconds = photoSec;
+            s.DefaultMaxPartHours = Math.Round(maxDurSec / 3600.0, 2);
+            s.DefaultMaxPartGb = Math.Round(maxBytes / 1_000_000_000.0, 2);
+        });
 
         BoxJob created = _queueManager.EnqueueNewJob(
             sourceFolder: cleanedSource,
-            outputFolder: OutputFolderPath,
+            outputFolder: effectiveOutputFolder,
             qualityPresetId: SelectedPreset.Id,
             preferredEncoderId: SelectedEncoderOption?.Id ?? "auto",
             photoDurationSeconds: photoSec,
@@ -692,20 +772,44 @@ public sealed class MainViewModel : INotifyPropertyChanged
         return true;
     }
 
+    private async Task RunQueueControlOperationAsync(Func<Task> operation)
+    {
+        if (_isQueueControlBusy || _isClosing)
+            return;
+
+        IsQueueControlBusy = true;
+        try
+        {
+            await operation();
+        }
+        finally
+        {
+            IsQueueControlBusy = false;
+        }
+    }
+
+    public Task StartOrResumeQueueAsync() =>
+        RunQueueControlOperationAsync(() => _queueManager.StartOrResumeQueueAsync());
+
     public void StartOrResumeQueue() => _queueManager.StartOrResumeQueue();
-    public Task PauseQueueAsync() => _queueManager.PauseQueueAsync(isShutdownAutoPause: false);
+
+    public Task PauseQueueAsync() =>
+        RunQueueControlOperationAsync(() => _queueManager.PauseQueueAsync(isShutdownAutoPause: false));
 
     public void MoveSelectedJobUp()
     {
-        if (SelectedJobRow != null)
+        if (!_isClosing && !_isQueueControlBusy && SelectedJobRow != null)
             _queueManager.MoveJob(SelectedJobRow.JobId, -1);
     }
 
     public void MoveSelectedJobDown()
     {
-        if (SelectedJobRow != null)
+        if (!_isClosing && !_isQueueControlBusy && SelectedJobRow != null)
             _queueManager.MoveJob(SelectedJobRow.JobId, +1);
     }
+
+    public Task RetryJobByIdAsync(string jobId) =>
+        RunQueueControlOperationAsync(() => _queueManager.RetryFailedJobAsync(jobId));
 
     public void RetrySelectedJob()
     {
@@ -713,11 +817,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _queueManager.RetryFailedJob(SelectedJobRow.JobId);
     }
 
-    public async Task RemoveSelectedJobAsync()
+    public Task RemoveJobByIdAsync(string jobId) =>
+        RunQueueControlOperationAsync(() => _queueManager.RemoveJobAsync(jobId, deleteCache: true));
+
+    public Task RemoveSelectedJobAsync()
     {
-        if (SelectedJobRow == null) return;
-        string id = SelectedJobRow.JobId;
-        await _queueManager.RemoveJobAsync(id, deleteCache: true);
+        if (SelectedJobRow == null)
+            return Task.CompletedTask;
+        return RemoveJobByIdAsync(SelectedJobRow.JobId);
     }
 
     public bool TryOpenSelectedOutputFolder(out string errorMessage)
@@ -794,7 +901,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public async Task ShutdownGracefullyAsync()
     {
-        if (_queueManager.IsRunning)
+        MarkClosing();
+        ThemeManager.EffectiveThemeChanged -= OnEffectiveThemeChanged;
+
+        if (_queueManager.IsRunning || _isQueueControlBusy)
         {
             // 關閉視窗或關機時的自動暫停不標記 WasManuallyPaused，以便下次開機自動接續！
             await _queueManager.PauseQueueAsync(isShutdownAutoPause: true);
@@ -807,14 +917,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void SaveImmediateStateOnSessionEnding()
     {
-        try
-        {
-            _queueManager.SaveQueueStateAsync(throttled: false).GetAwaiter().GetResult();
-        }
-        catch
-        {
-            // Ignore
-        }
+        _queueManager.FlushForSessionEnding(TimeSpan.FromMilliseconds(1500));
     }
 
     private void OnQueueManagerStateChanged()
@@ -835,6 +938,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         OnPropertyChanged(nameof(IsQueueRunning));
         OnPropertyChanged(nameof(EmptyQueueVisibility));
+        OnPropertyChanged(nameof(CanAddAndStart));
+        OnPropertyChanged(nameof(CanEnqueueJob));
         OnPropertyChanged(nameof(CanStartQueue));
         OnPropertyChanged(nameof(CanPauseQueue));
         OnPropertyChanged(nameof(CanMoveUp));

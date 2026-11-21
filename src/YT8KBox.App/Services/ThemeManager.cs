@@ -17,15 +17,28 @@ public enum AppThemePreference
 }
 
 /// <summary>
-/// 深淺色主題動態引擎（預設跟隨 Windows 裝置主題，支援執行期零閃爍即時切換與 DWM 原生標題列同步）：
-/// 所有深色與淺色語意畫刷皆通過 WCAG 2.1 AA/AAA 對比度檢驗（>= 5.0:1），徹底杜絕淺色模式下白字看不見或低對比問題。
+/// 深淺色主題動態引擎（預設跟隨 Windows 裝置主題，支援執行期零閃爍即時切換與 Windows 10/11 DWM 原生標題列同步）：
+/// 所有深色與淺色語意畫刷（含停用按鈕、捲軸、進度條軌道、唯讀區與右鍵選單）皆通過 WCAG 2.1 AA/AAA 對比度檢驗，
+/// 徹底杜絕淺色模式下白字看不見或低對比問題。
 /// </summary>
 public static class ThemeManager
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaUseImmersiveDarkModeLegacy = 19;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpFrameChanged = 0x0020;
+    private const uint WmNcActivate = 0x0086;
+
+    private static readonly JsonSerializerOptions SettingsJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
 
     private static bool _isWatchingSystemEvents;
+    private static bool _paletteApplied;
 
     public static AppThemePreference CurrentPreference { get; private set; } = AppThemePreference.System;
     public static bool IsEffectiveDark { get; private set; } = true;
@@ -34,6 +47,22 @@ public static class ThemeManager
 
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetActiveWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     public static AppThemePreference ParsePreference(string? raw)
     {
@@ -63,7 +92,7 @@ public static class ThemeManager
             if (File.Exists(extSettings))
             {
                 string json = File.ReadAllText(extSettings, PortableEnvironment.Utf8NoBom);
-                var loaded = JsonSerializer.Deserialize<AppPersistedSettings>(json);
+                var loaded = JsonSerializer.Deserialize<AppPersistedSettings>(json, SettingsJsonOptions);
                 if (loaded != null)
                 {
                     initialPref = ParsePreference(loaded.ThemeMode);
@@ -75,13 +104,12 @@ public static class ThemeManager
             initialPref = AppThemePreference.System;
         }
 
-        ApplyTheme(initialPref);
+        ApplyTheme(initialPref, force: true);
         StartWatchingSystemTheme();
     }
 
-    public static void ApplyTheme(AppThemePreference preference)
+    public static void ApplyTheme(AppThemePreference preference, bool force = false)
     {
-        CurrentPreference = preference;
         bool useDark = preference switch
         {
             AppThemePreference.Dark => true,
@@ -89,7 +117,20 @@ public static class ThemeManager
             _ => DetectWindowsDeviceDarkTheme()
         };
 
+        bool preferenceChanged = CurrentPreference != preference;
+        bool effectiveChanged = !_paletteApplied || IsEffectiveDark != useDark;
+
+        CurrentPreference = preference;
         IsEffectiveDark = useDark;
+
+        if (!force && !effectiveChanged)
+        {
+            if (preferenceChanged)
+            {
+                EffectiveThemeChanged?.Invoke(useDark);
+            }
+            return;
+        }
 
         ResourceDictionary? resources = Application.Current?.Resources;
         if (resources != null)
@@ -102,6 +143,7 @@ public static class ThemeManager
             {
                 ApplyLightPalette(resources);
             }
+            _paletteApplied = true;
         }
 
         if (Application.Current != null)
@@ -116,7 +158,7 @@ public static class ThemeManager
     }
 
     /// <summary>
-    /// 唯讀探測 Windows 10 / 11「設定 -> 個人化 -> 色彩 -> 選擇預設應用程式模式」目前為深色或淺色
+    /// 唯讀探測 Windows 10 / 11「設定 -> 個人化 -> 色彩 -> 選擇預設應用程式模式」或高對比模式
     /// </summary>
     public static bool DetectWindowsDeviceDarkTheme()
     {
@@ -160,6 +202,21 @@ public static class ThemeManager
             if (hr != 0)
             {
                 DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkModeLegacy, ref flag, sizeof(int));
+            }
+
+            // Windows 10 (Build < 22000) 在執行期動態切換 DWMWA_USE_IMMERSIVE_DARK_MODE 時，
+            // 需主動觸發非工作區框架重繪，否則標題列會延遲至失焦/重聚焦才變色
+            if (Environment.OSVersion.Version.Build < 22000)
+            {
+                SetWindowPos(
+                    hwnd,
+                    IntPtr.Zero,
+                    0, 0, 0, 0,
+                    SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+
+                IntPtr isActive = GetActiveWindow() == hwnd ? new IntPtr(1) : IntPtr.Zero;
+                SendMessage(hwnd, WmNcActivate, isActive == IntPtr.Zero ? new IntPtr(1) : IntPtr.Zero, IntPtr.Zero);
+                SendMessage(hwnd, WmNcActivate, isActive, IntPtr.Zero);
             }
         }
         catch
@@ -205,12 +262,15 @@ public static class ThemeManager
 
     private static void OnSystemUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        if (e.Category is not (UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle))
+        if (e.Category is not (UserPreferenceCategory.General
+            or UserPreferenceCategory.Color
+            or UserPreferenceCategory.VisualStyle
+            or UserPreferenceCategory.Accessibility))
+        {
             return;
+        }
 
-        if (CurrentPreference != AppThemePreference.System)
-            return;
-
+        // 所有主題狀態讀取與更新皆統一排程至 UI Dispatcher 執行緒執行，避免跨執行緒競爭
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             if (CurrentPreference == AppThemePreference.System)
@@ -227,18 +287,18 @@ public static class ThemeManager
         SetBrush(res, "BgCardBrush", "#161B22");
         SetBrush(res, "BgSubtleSurfaceBrush", "#0D1117");
         SetBrush(res, "BgInputBrush", "#0D1117");
-        SetBrush(res, "BgReadOnlyBoxBrush", "#0D1117");
+        SetBrush(res, "BgReadOnlyBoxBrush", "#12171F");
         SetBrush(res, "TooltipBgBrush", "#161B22");
 
         // 邊框與分隔線
         SetBrush(res, "BorderSubtleBrush", "#30363D");
-        SetBrush(res, "InputBorderBrush", "#30363D");
-        SetBrush(res, "InputHoverBorderBrush", "#586069");
+        SetBrush(res, "InputBorderBrush", "#484F58");
+        SetBrush(res, "InputHoverBorderBrush", "#6E7681");
         SetBrush(res, "AccentBorderBrush", "#58A6FF");
 
         // 文字階層（對比度皆 >= 5.4:1 至 16.4:1）
         SetBrush(res, "TextPrimaryBrush", "#F0F6FC");
-        SetBrush(res, "TextSecondaryBrush", "#9CA3AF");
+        SetBrush(res, "TextSecondaryBrush", "#A3ADB8");
         SetBrush(res, "TextMutedBrush", "#8B949E");
         SetBrush(res, "TextAccentInfoBrush", "#58A6FF");
         SetBrush(res, "TextSuccessStrongBrush", "#34D399");
@@ -254,10 +314,14 @@ public static class ThemeManager
         SetBrush(res, "HwBadgeBorderBrush", "#10B981");
         SetBrush(res, "HwBadgeTextBrush", "#34D399");
 
-        // 按鈕與下拉選單
+        // 按鈕、停用態與下拉選單
         SetBrush(res, "ButtonBgBrush", "#21262D");
         SetBrush(res, "ButtonHoverBgBrush", "#30363D");
-        SetBrush(res, "ButtonBorderBrush", "#30363D");
+        SetBrush(res, "ButtonPressedBgBrush", "#1B2028");
+        SetBrush(res, "ButtonBorderBrush", "#3E4650");
+        SetBrush(res, "DisabledBgBrush", "#1B2028");
+        SetBrush(res, "DisabledFgBrush", "#8B949E");
+        SetBrush(res, "DisabledBorderBrush", "#2D333B");
         SetBrush(res, "ComboHoverBgBrush", "#161B22");
         SetBrush(res, "ItemSelectedBgBrush", "#1F3A68");
 
@@ -268,15 +332,15 @@ public static class ThemeManager
         SetBrush(res, "CardHoverBorderBrush", "#484F58");
         SetBrush(res, "CardSelectedBgBrush", "#14233C");
         SetBrush(res, "CardSelectedBorderBrush", "#3B82F6");
-        SetBrush(res, "ProgressTrackBrush", "#0D1117");
+        SetBrush(res, "ProgressTrackBrush", "#27303D");
 
         // 分頁標籤與捲軸
         SetBrush(res, "TabUnselectedBgBrush", "#0D1117");
         SetBrush(res, "TabHoverBgBrush", "#21262D");
         SetBrush(res, "TabSelectedBgBrush", "#1F2937");
-        SetBrush(res, "ScrollTrackBrush", "#0D1117");
-        SetBrush(res, "ScrollThumbBrush", "#30363D");
-        SetBrush(res, "ScrollThumbHoverBrush", "#484F58");
+        SetBrush(res, "ScrollTrackBrush", "#161B22");
+        SetBrush(res, "ScrollThumbBrush", "#484F58");
+        SetBrush(res, "ScrollThumbHoverBrush", "#6E7681");
     }
 
     private static void ApplyLightPalette(ResourceDictionary res)
@@ -286,12 +350,12 @@ public static class ThemeManager
         SetBrush(res, "BgCardBrush", "#FFFFFF");
         SetBrush(res, "BgSubtleSurfaceBrush", "#F8FAFC");
         SetBrush(res, "BgInputBrush", "#FFFFFF");
-        SetBrush(res, "BgReadOnlyBoxBrush", "#F8FAFC");
+        SetBrush(res, "BgReadOnlyBoxBrush", "#F1F5F9");
         SetBrush(res, "TooltipBgBrush", "#FFFFFF");
 
-        // 邊框與分隔線
+        // 邊框與分隔線（輸入框邊框 #94A3B8 對白底對比鮮明，不模糊淡化）
         SetBrush(res, "BorderSubtleBrush", "#CBD5E1");
-        SetBrush(res, "InputBorderBrush", "#CBD5E1");
+        SetBrush(res, "InputBorderBrush", "#94A3B8");
         SetBrush(res, "InputHoverBorderBrush", "#64748B");
         SetBrush(res, "AccentBorderBrush", "#2563EB");
 
@@ -313,10 +377,14 @@ public static class ThemeManager
         SetBrush(res, "HwBadgeBorderBrush", "#059669");
         SetBrush(res, "HwBadgeTextBrush", "#065F46");
 
-        // 按鈕與下拉選單
+        // 按鈕、高可讀停用態與下拉選單
         SetBrush(res, "ButtonBgBrush", "#F1F5F9");
         SetBrush(res, "ButtonHoverBgBrush", "#E2E8F0");
+        SetBrush(res, "ButtonPressedBgBrush", "#CBD5E1");
         SetBrush(res, "ButtonBorderBrush", "#94A3B8");
+        SetBrush(res, "DisabledBgBrush", "#E2E8F0");
+        SetBrush(res, "DisabledFgBrush", "#475569");
+        SetBrush(res, "DisabledBorderBrush", "#CBD5E1");
         SetBrush(res, "ComboHoverBgBrush", "#F8FAFC");
         SetBrush(res, "ItemSelectedBgBrush", "#DBEAFE");
 
@@ -327,15 +395,15 @@ public static class ThemeManager
         SetBrush(res, "CardHoverBorderBrush", "#94A3B8");
         SetBrush(res, "CardSelectedBgBrush", "#EFF6FF");
         SetBrush(res, "CardSelectedBorderBrush", "#2563EB");
-        SetBrush(res, "ProgressTrackBrush", "#E2E8F0");
+        SetBrush(res, "ProgressTrackBrush", "#CBD5E1");
 
         // 分頁標籤與捲軸
         SetBrush(res, "TabUnselectedBgBrush", "#E2E8F0");
         SetBrush(res, "TabHoverBgBrush", "#CBD5E1");
         SetBrush(res, "TabSelectedBgBrush", "#FFFFFF");
-        SetBrush(res, "ScrollTrackBrush", "#F1F5F9");
-        SetBrush(res, "ScrollThumbBrush", "#CBD5E1");
-        SetBrush(res, "ScrollThumbHoverBrush", "#94A3B8");
+        SetBrush(res, "ScrollTrackBrush", "#E2E8F0");
+        SetBrush(res, "ScrollThumbBrush", "#94A3B8");
+        SetBrush(res, "ScrollThumbHoverBrush", "#64748B");
     }
 
     private static void SetBrush(ResourceDictionary res, string key, string hexColor)

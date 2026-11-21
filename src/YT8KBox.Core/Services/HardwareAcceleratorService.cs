@@ -159,14 +159,15 @@ public sealed class HardwareAcceleratorService
     }
 
     /// <summary>
-    /// 依據使用者選擇的畫質 Preset（含 .mov 容器限制）、跨電腦續傳編碼家族鎖定（requiredCodecFamily）以及指定偏好，
+    /// 依據使用者選擇的畫質 Preset（含 .mov 容器限制）、跨電腦續傳編碼家族與位元深度鎖定（requiredCodecFamily / requiredUse10Bit）以及指定偏好，
     /// 選出最適合且真實可用的編碼器；若無可用 GPU 硬體編碼器支援，自動無縫回退至對應編碼家族的 CPU 軟體編碼器。
     /// </summary>
     public HardwareEncoderInfo SelectBestEncoder(
         HardwareSystemSummary summary,
         QualityPreset preset,
         string? preferredEncoderId = null,
-        VideoCodecFamily? requiredCodecFamily = null)
+        VideoCodecFamily? requiredCodecFamily = null,
+        bool? requiredUse10Bit = null)
     {
         bool isMovContainer = preset.ContainerExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase);
 
@@ -178,10 +179,15 @@ public sealed class HardwareAcceleratorService
             pool = pool.Where(e => e.CodecFamily != VideoCodecFamily.Av1);
         }
 
-        // 跨電腦斷點續傳保護：若任務已有完成的切片，必須鎖定相同 CodecFamily (HEVC vs AV1)，不可混接不同串流格式！
+        // 跨電腦斷點續傳保護：若任務已有完成的切片，必須鎖定相同 CodecFamily (HEVC vs AV1) 與相同 10-bit 支援能力，不可混接不同串流格式！
         if (requiredCodecFamily.HasValue && !(isMovContainer && requiredCodecFamily.Value == VideoCodecFamily.Av1))
         {
             pool = pool.Where(e => e.CodecFamily == requiredCodecFamily.Value);
+        }
+
+        if (requiredUse10Bit == true)
+        {
+            pool = pool.Where(e => e.Supports10BitForPreset(preset));
         }
 
         var familyFilteredList = pool.OrderByDescending(e => e.PriorityScore).ToList();
@@ -401,6 +407,10 @@ public sealed class HardwareAcceleratorService
             if (def.Family == VideoCodecFamily.Hevc)
             {
                 args.AddRange(["-profile:v", use10Bit ? "main10" : "main"]);
+                if (width >= 7680)
+                {
+                    args.AddRange(["-level:v", "62"]);
+                }
             }
         }
         else if (def.Vendor == GpuVendor.Nvidia)

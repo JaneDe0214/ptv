@@ -6,6 +6,8 @@
         Height="840"
         MinWidth="980"
         MinHeight="620"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource BgPrimaryBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}"
@@ -22,7 +24,7 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 頂部品牌、GPU 硬體加速狀態與深淺主題切換列（自適應高 DPI 縮放不擠壓） -->
+        <!-- 頂部品牌、GPU 硬體加速狀態與深淺主題切換列（自適應高 DPI 縮放與窄視窗不擠壓） -->
         <Border Grid.Row="0"
                 Background="{DynamicResource BgCardBrush}"
                 BorderBrush="{DynamicResource BorderSubtleBrush}"
@@ -31,22 +33,33 @@
                 Padding="16,12">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*" MinWidth="180"/>
                     <ColumnDefinition Width="12"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0" Orientation="Vertical">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Background="{DynamicResource AccentPrimaryBrush}" CornerRadius="6" Padding="8,3" Margin="0,0,10,0">
+                <StackPanel Grid.Column="0" Orientation="Vertical" VerticalAlignment="Center">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0"
+                                Background="{DynamicResource AccentPrimaryBrush}"
+                                CornerRadius="6"
+                                Padding="8,3"
+                                Margin="0,0,10,0"
+                                VerticalAlignment="Center">
                             <TextBlock Text="8K ULTRA BOX" FontWeight="Bold" FontSize="11.5" Foreground="#FFFFFF"/>
                         </Border>
-                        <TextBlock Text="YouTube 8K 極致保真影音典藏箱"
-                                   FontSize="19"
+                        <TextBlock Grid.Column="1"
+                                   Text="YouTube 8K 極致保真影音典藏箱"
+                                   FontSize="18.5"
                                    FontWeight="Bold"
+                                   VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource TextPrimaryBrush}"/>
-                    </StackPanel>
+                    </Grid>
                     <TextBlock Text="零裁切零拉伸原比例保真 · 跨時區拍攝時間順序排列 · 十進位 256GB / 12小時智慧分 Part · 5,000字時間導航自動產生"
                                FontSize="12"
                                TextTrimming="CharacterEllipsis"
@@ -66,7 +79,7 @@
                                    FontSize="12"
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource HwBadgeTextBrush}"
-                                   MaxWidth="340"
+                                   MaxWidth="190"
                                    TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding HardwareBadgeText}"/>
                     </Border>
@@ -75,7 +88,7 @@
                             Style="{StaticResource ModernButtonStyle}"
                             Margin="0,0,8,0"
                             Click="BtnReprobeHardware_Click"/>
-                    <ComboBox Width="156"
+                    <ComboBox Width="148"
                               Style="{StaticResource ModernComboBoxStyle}"
                               ItemsSource="{Binding ThemeOptions}"
                               SelectedItem="{Binding SelectedThemeOption}"
@@ -88,7 +101,7 @@
         <!-- 主雙欄工作區 -->
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="430"/>
+                <ColumnDefinition Width="395"/>
                 <ColumnDefinition Width="14"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
@@ -99,13 +112,14 @@
                     BorderBrush="{DynamicResource BorderSubtleBrush}"
                     BorderThickness="1"
                     CornerRadius="10"
-                    Padding="16">
+                    Padding="15">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <TextBlock Text="1. 選擇照片與影片來源資料夾（支援拖放資料夾至此視窗）"
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
                                    Margin="0,0,0,5"/>
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
@@ -127,6 +141,7 @@
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
                                    Margin="0,0,0,5"/>
                         <Grid Margin="0,0,0,14">
                             <Grid.ColumnDefinitions>
@@ -148,6 +163,7 @@
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
                                    Margin="0,0,0,5"/>
                         <ComboBox Style="{StaticResource ModernComboBoxStyle}"
                                   ItemsSource="{Binding QualityPresets}"
@@ -165,6 +181,7 @@
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
                                    Margin="0,0,0,5"/>
                         <ComboBox Style="{StaticResource ModernComboBoxStyle}"
                                   ItemsSource="{Binding EncoderOptions}"
@@ -177,6 +194,7 @@
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    FontSize="13"
                                    FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
                                    Margin="0,0,0,6"/>
 
                         <Grid Margin="0,0,0,10">
@@ -199,7 +217,7 @@
                                 <TextBlock Text="單 Part 時長(小時)" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
                                 <TextBox Style="{StaticResource ModernTextBoxStyle}"
                                          Text="{Binding MaxPartHoursText, UpdateSourceTrigger=PropertyChanged}"
-                                         ToolTip="YouTube 硬上限為 12 小時，預設 11.9 小時預留封裝緩衝"/>
+                                         ToolTip="YouTube 硬上限為 12 小時，預設 11.9 小時預留封裝緩衝（可輸入 0.02 ～ 11.91 小時）"/>
                             </StackPanel>
 
                             <StackPanel Grid.Column="4">
@@ -229,13 +247,15 @@
 
                         <!-- 動作按鈕 -->
                         <Button Content="⚡ 加入佇列並立即開始製作 8K 箱子"
+                                IsEnabled="{Binding CanAddAndStart}"
                                 Style="{StaticResource AccentButtonStyle}"
-                                FontSize="14"
+                                FontSize="13.5"
                                 Padding="12,11"
                                 Margin="0,0,0,8"
                                 Click="BtnAddAndStart_Click"/>
 
                         <Button Content="📥 僅加入多工作排程佇列（稍後批次處理）"
+                                IsEnabled="{Binding CanEnqueueJob}"
                                 Style="{StaticResource ModernButtonStyle}"
                                 Padding="10,8"
                                 Click="BtnEnqueueOnly_Click"/>
@@ -267,66 +287,63 @@
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="10"/>
+                            <RowDefinition Height="8"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="8"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <Grid Grid.Row="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Row="0" Orientation="Vertical">
+                            <TextBlock Text="多工作排程佇列（支援隨時暫停、關機重開接續）"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       FontSize="14.5"
+                                       FontWeight="Bold"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="點選下方任一任務可即時檢視進度與產出的各 Part 時間導航目錄"
+                                       FontSize="11.5"
+                                       TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       Margin="0,2,0,0"/>
+                        </StackPanel>
 
-                            <StackPanel Orientation="Vertical" VerticalAlignment="Center" Margin="0,0,8,0">
-                                <TextBlock Text="多工作排程佇列（支援隨時暫停、關機重開接續）"
-                                           Foreground="{DynamicResource TextPrimaryBrush}"
-                                           FontSize="14.5"
-                                           FontWeight="Bold"
-                                           TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="點選下方任一任務可即時檢視進度與產出的各 Part 時間導航目錄"
-                                           FontSize="11.5"
-                                           TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            </StackPanel>
+                        <WrapPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="▶ 開始 / 繼續"
+                                    IsEnabled="{Binding CanStartQueue}"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Margin="0,2,6,2"
+                                    Click="BtnStartQueue_Click"/>
+                            <Button Content="⏸ 暫停"
+                                    IsEnabled="{Binding CanPauseQueue}"
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Margin="0,2,6,2"
+                                    Click="BtnPauseQueue_Click"/>
+                            <Button Content="↑"
+                                    ToolTip="調高佇列優先順序"
+                                    IsEnabled="{Binding CanMoveUp}"
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Padding="10,7"
+                                    Margin="0,2,4,2"
+                                    Click="BtnMoveUp_Click"/>
+                            <Button Content="↓"
+                                    ToolTip="調低佇列優先順序"
+                                    IsEnabled="{Binding CanMoveDown}"
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Padding="10,7"
+                                    Margin="0,2,6,2"
+                                    Click="BtnMoveDown_Click"/>
+                            <Button Content="重試"
+                                    IsEnabled="{Binding CanRetryJob}"
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Margin="0,2,6,2"
+                                    Click="BtnRetryJob_Click"/>
+                            <Button Content="移除"
+                                    IsEnabled="{Binding CanRemoveJob}"
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Margin="0,2,0,2"
+                                    Click="BtnRemoveJob_Click"/>
+                        </WrapPanel>
 
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Content="▶ 開始 / 繼續"
-                                        IsEnabled="{Binding CanStartQueue}"
-                                        Style="{StaticResource AccentButtonStyle}"
-                                        Margin="0,0,6,0"
-                                        Click="BtnStartQueue_Click"/>
-                                <Button Content="⏸ 暫停"
-                                        IsEnabled="{Binding CanPauseQueue}"
-                                        Style="{StaticResource ModernButtonStyle}"
-                                        Margin="0,0,6,0"
-                                        Click="BtnPauseQueue_Click"/>
-                                <Button Content="↑"
-                                        ToolTip="調高佇列優先順序"
-                                        IsEnabled="{Binding CanMoveUp}"
-                                        Style="{StaticResource ModernButtonStyle}"
-                                        Padding="10,7"
-                                        Margin="0,0,4,0"
-                                        Click="BtnMoveUp_Click"/>
-                                <Button Content="↓"
-                                        ToolTip="調低佇列優先順序"
-                                        IsEnabled="{Binding CanMoveDown}"
-                                        Style="{StaticResource ModernButtonStyle}"
-                                        Padding="10,7"
-                                        Margin="0,0,6,0"
-                                        Click="BtnMoveDown_Click"/>
-                                <Button Content="重試"
-                                        IsEnabled="{Binding CanRetryJob}"
-                                        Style="{StaticResource ModernButtonStyle}"
-                                        Margin="0,0,6,0"
-                                        Click="BtnRetryJob_Click"/>
-                                <Button Content="移除"
-                                        IsEnabled="{Binding CanRemoveJob}"
-                                        Style="{StaticResource ModernButtonStyle}"
-                                        Click="BtnRemoveJob_Click"/>
-                            </StackPanel>
-                        </Grid>
-
-                        <Grid Grid.Row="2">
+                        <Grid Grid.Row="4">
                             <ListBox ItemsSource="{Binding JobRows}"
                                      SelectedItem="{Binding SelectedJobRow}"
                                      ItemContainerStyle="{StaticResource ModernListBoxItemStyle}"
@@ -396,10 +413,7 @@
                                                          Minimum="0"
                                                          Maximum="100"
                                                          Value="{Binding ProgressPercent, Mode=OneWay}"
-                                                         Height="7"
-                                                         Background="{DynamicResource ProgressTrackBrush}"
-                                                         Foreground="{DynamicResource AccentPrimaryBrush}"
-                                                         BorderThickness="0"/>
+                                                         Height="7"/>
 
                                             <TextBlock Grid.Row="6"
                                                        Text="{Binding StatusDetail}"
@@ -416,15 +430,20 @@
                             <StackPanel Visibility="{Binding EmptyQueueVisibility}"
                                         IsHitTestVisible="False"
                                         VerticalAlignment="Center"
-                                        HorizontalAlignment="Center">
+                                        HorizontalAlignment="Center"
+                                        Margin="16">
                                 <TextBlock Text="📂 目前排程佇列尚無工作任務"
                                            FontSize="14.5"
                                            FontWeight="SemiBold"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
+                                           TextWrapping="Wrap"
+                                           TextAlignment="Center"
                                            HorizontalAlignment="Center"/>
                                 <TextBlock Text="請從左側選擇資料夾，或直接將一個或多個相簿資料夾拖放進本視窗"
                                            FontSize="12"
                                            Foreground="{DynamicResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           TextAlignment="Center"
                                            HorizontalAlignment="Center"
                                            Margin="0,6,0,0"/>
                             </StackPanel>
@@ -439,8 +458,8 @@
                         BorderThickness="1"
                         CornerRadius="10"
                         Padding="14">
-                    <TabControl Background="Transparent" BorderThickness="0">
-                        <TabItem Header="📑 YouTube 時間導航說明目錄 (5,000字內自動適配)" Style="{StaticResource ModernTabItemStyle}">
+                    <TabControl>
+                        <TabItem Header="📑 YouTube 時間導航目錄 (5,000字內)" Style="{StaticResource ModernTabItemStyle}">
                             <Grid Margin="0,8,0,0">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -450,44 +469,38 @@
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
 
-                                <!-- 第一列：分卷選擇與操作按鈕 -->
-                                <Grid Grid.Row="0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-
-                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <!-- 第一列：分卷選擇與操作按鈕（使用 WrapPanel 確保窄視窗下按鈕完整顯示不截斷） -->
+                                <WrapPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,10,2">
                                         <TextBlock Text="選擇分卷："
                                                    VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                                    Margin="0,0,6,0"/>
-                                        <ComboBox Width="175"
+                                        <ComboBox Width="168"
                                                   IsEnabled="{Binding HasSelectedJobParts}"
                                                   Style="{StaticResource ModernComboBoxStyle}"
                                                   ItemsSource="{Binding SelectedJobParts}"
                                                   SelectedItem="{Binding SelectedPart}"
-                                                  DisplayMemberPath="DisplayLabel"/>
+                                                  DisplayMemberPath="DisplayLabel"
+                                                  ToolTip="{Binding SelectedPart.DisplayLabel}"/>
                                     </StackPanel>
 
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal">
-                                        <Button Content="📋 複製本 Part 說明文字"
-                                                IsEnabled="{Binding HasSelectedPart}"
-                                                Style="{StaticResource AccentButtonStyle}"
-                                                Margin="0,0,6,0"
-                                                Click="BtnCopyDescription_Click"/>
-                                        <Button Content="📂 開啟輸出資料夾"
-                                                IsEnabled="{Binding CanRemoveJob}"
-                                                Style="{StaticResource ModernButtonStyle}"
-                                                Margin="0,0,6,0"
-                                                Click="BtnOpenOutput_Click"/>
-                                        <Button Content="🎬 播放影片"
-                                                IsEnabled="{Binding HasSelectedPart}"
-                                                Style="{StaticResource ModernButtonStyle}"
-                                                Click="BtnPlayVideo_Click"/>
-                                    </StackPanel>
-                                </Grid>
+                                    <Button Content="📋 複製本 Part 說明文字"
+                                            IsEnabled="{Binding HasSelectedPart}"
+                                            Style="{StaticResource AccentButtonStyle}"
+                                            Margin="0,2,6,2"
+                                            Click="BtnCopyDescription_Click"/>
+                                    <Button Content="📂 開啟輸出資料夾"
+                                            IsEnabled="{Binding CanRemoveJob}"
+                                            Style="{StaticResource ModernButtonStyle}"
+                                            Margin="0,2,6,2"
+                                            Click="BtnOpenOutput_Click"/>
+                                    <Button Content="🎬 播放影片"
+                                            IsEnabled="{Binding HasSelectedPart}"
+                                            Style="{StaticResource ModernButtonStyle}"
+                                            Margin="0,2,0,2"
+                                            Click="BtnPlayVideo_Click"/>
+                                </WrapPanel>
 
                                 <!-- 第二列：完整顯示容量 (GB / GiB)、時長與字數統計 -->
                                 <TextBlock Grid.Row="2"
@@ -512,7 +525,7 @@
                             </Grid>
                         </TabItem>
 
-                        <TabItem Header="🖥️ 即時硬體與封裝執行日誌" Style="{StaticResource ModernTabItemStyle}">
+                        <TabItem Header="🖥️ 即時硬體與封裝日誌" Style="{StaticResource ModernTabItemStyle}">
                             <Grid Margin="0,8,0,0">
                                 <TextBox x:Name="TxtSystemLog"
                                          Style="{StaticResource ModernTextBoxStyle}"

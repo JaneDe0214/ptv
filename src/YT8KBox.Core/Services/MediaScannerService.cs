@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -11,8 +12,8 @@ namespace YT8KBox.Core.Services;
 /// <summary>
 /// 高效能多執行緒媒體掃描與時間軸排序服務：
 /// 1. 支援 50+ 種照片與影片格式（含 HEIC / HEIF / HIF / AVIF / RAW / JXL / 動態 GIF/WebP/APNG / HEVC / MOV / MKV / MTS）。
-/// 2. 雙引擎 EXIF 時間讀取、跨時區旅遊相簿主時區對齊 (Two-Pass TimeZone Alignment)、Apple creationdate 與相機錄影結束時間回推起點。
-/// 3. Symlink / Junction 循環連結防護（同時完整相容 OneDrive / iCloud 雲端資料夾）、Windows 自然檔名排序 (IMG_2 < IMG_10)。
+/// 2. 雙引擎 EXIF 時間讀取、跨時區旅遊相簿主時區對齊 (Two-Pass TimeZone Alignment)、Apple creationdate 與相機起點/終點雙模型因果消歧義。
+/// 3. Symlink / Junction 實體祖先循環防護（同時完整相容 OneDrive / iCloud 與磁碟區掛載點）、Windows 自然檔名排序 (IMG_2 < IMG_10)。
 /// 4. 全面透過長路徑 FileStream 與 file:\\?\ URL 讀取，支援 >260 字元路徑與 '-' 開頭檔名。
 /// </summary>
 public sealed partial class MediaScannerService
@@ -53,8 +54,8 @@ public sealed partial class MediaScannerService
     [GeneratedRegex(@"(?<!\d)(?<y>19\d{2}|20\d{2})[-_.]?(?<m>0[1-9]|1[0-2])[-_.]?(?<d>0[1-9]|[12]\d|3[01])[-_]+WA\d+", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex DateOnlyWhatsAppRegex();
 
-    // 排除本程式自身產出的箱子檔（含時間戳防撞後綴 _HHmmss 與動態位數 _Part001）
-    [GeneratedRegex(@"_(8K|\d{3,4}p)箱(_\d{6})?(_Part\d+)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    // 排除本程式自身產出的箱子檔（含序號防撞 _02、_HHmmss、JobId 後綴與動態位數 _Part001）
+    [GeneratedRegex(@"_(8K|\d{3,4}p)箱(_[0-9a-zA-Z]{2,12}(_[0-9a-zA-Z]{1,12})?)?(_Part\d+)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex OwnGeneratedBoxFileRegex();
 
     private sealed record ScopedAnalyzedItem(
@@ -86,8 +87,6 @@ public sealed partial class MediaScannerService
             try
             {
                 string cand = PortableEnvironment.NormalizeDirectoryPath(excludeOutputFolderPath);
-                // 只有當輸出資料夾是來源資料夾的子目錄（而非來源資料夾本身）時排除整個輸出子目錄；
-                // 若使用者把輸出設為與來源完全同一個目錄，則靠 OwnGeneratedBoxFileRegex 排除已產出的箱子檔！
                 if (!string.Equals(cand, normalizedRoot, StringComparison.OrdinalIgnoreCase))
                 {
                     normalizedExcludeOut = cand;
@@ -124,7 +123,6 @@ public sealed partial class MediaScannerService
         var validAnalyzed = rawResults.Where(x => x != null).Select(x => x!).ToList();
 
         // 第二階段：相簿主時區智慧對齊 (Two-Pass Album TimeZone Alignment)
-        // 解決跨時區旅遊（例如在日本 UTC+9 拍攝無時區 EXIF 單眼照片 + UTC QuickTime 手機影片，回台灣 UTC+8 電腦整理）造成的 1 小時錯位！
         AlignAlbumTimelineUtcTicks(validAnalyzed);
 
         // 嚴格依照對齊後 UTC 時間軸升冪排序；同時間（如高速連拍）依自然數字順序排列路徑與檔名 (IMG_2 < IMG_10)
@@ -135,10 +133,11 @@ public sealed partial class MediaScannerService
             .ThenBy(x => x.RelativePath, NaturalPathComparer.Instance)
             .ToList();
 
-        // 根據單 Part 時長上限與單 Part 十進位容量上限（依目標 Preset 峰值碼率 + 音訊與封裝裕度精算每秒位元組）決定超長單檔預切門檻
+        // 根據單 Part 時長上限與單 Part 十進位容量上限決定超長單檔預切門檻
         double safePeakBytesPerSec = Math.Max(4_000_000.0, (maxBitrateMbps * 1_000_000.0 / 8.0) * 1.05 + 400_000.0);
         double effectiveMaxBytes = Math.Clamp(maxPartSizeBytes, 1024L * 1024L, BoxJob.SafeHardMaxPartBytes);
-        double sizeBasedMaxSeconds = Math.Max(4.0, (effectiveMaxBytes * 0.90) / safePeakBytesPerSec);
+        double sizeBasedMaxSeconds = Math.Max(2.0, (effectiveMaxBytes * 0.90) / safePeakBytesPerSec);
+        double hardSizeMaxSeconds = Math.Max(2.0, (effectiveMaxBytes * 0.96) / safePeakBytesPerSec);
         double clampedPartDur = Math.Clamp(maxPartDurationSeconds, 2.0, BoxJob.SafeHardMaxPartSeconds);
         double durBasedMaxSeconds = clampedPartDur > 60.0
             ? clampedPartDur - 30.0
@@ -159,8 +158,11 @@ public sealed partial class MediaScannerService
                 {
                     double remaining = item.SourceDurationSeconds - offset;
                     double sliceDur = Math.Min(safeClipMax, remaining);
-                    // 避免尾端切出小於 2.0 秒的極碎片段（前提是不超過硬上限）
-                    if (remaining > sliceDur && (remaining - sliceDur) < 2.0 && remaining <= clampedPartDur)
+                    // 避免尾端切出小於 2.0 秒的極碎片段（同時確保不超過時長與容量硬上限）
+                    if (remaining > sliceDur &&
+                        (remaining - sliceDur) < 2.0 &&
+                        remaining <= clampedPartDur &&
+                        remaining <= hardSizeMaxSeconds)
                     {
                         sliceDur = remaining;
                     }
@@ -191,6 +193,7 @@ public sealed partial class MediaScannerService
                         ColorTransfer = item.ColorTransfer,
                         ColorPrimaries = item.ColorPrimaries,
                         ColorSpace = item.ColorSpace,
+                        ColorRange = item.ColorRange,
                         ClipStartSeconds = offset,
                         ClipDurationSeconds = sliceDur,
                         SegmentFileName = $"seg_{nextIndex:D6}{segExt}"
@@ -217,11 +220,15 @@ public sealed partial class MediaScannerService
         if (items.Count == 0)
             return;
 
-        // 統計相簿內帶有明確時區資訊的項目（如 EXIF OffsetTimeOriginal、GPS 推導時區、Apple creationdate），找出眾數主時區
+        TimeSpan localBaseOffset = TimeZoneInfo.Local.BaseUtcOffset;
+
+        // 統計相簿內帶有明確時區資訊的項目，找出眾數主時區（平手時優先選擇接近本機時區且數值較大者，保證 100% 確定性）
         TimeSpan? albumDominantOffset = items
             .Where(x => x.ExplicitUtcOffset.HasValue)
             .GroupBy(x => TimeSpan.FromMinutes(Math.Round(x.ExplicitUtcOffset!.Value.TotalMinutes / 15.0) * 15.0))
             .OrderByDescending(g => g.Count())
+            .ThenBy(g => Math.Abs((g.Key - localBaseOffset).TotalMinutes))
+            .ThenByDescending(g => g.Key.Ticks)
             .Select(g => (TimeSpan?)g.Key)
             .FirstOrDefault();
 
@@ -234,20 +241,24 @@ public sealed partial class MediaScannerService
                 DateTime utc = DateTime.SpecifyKind(entry.RawUtcInstant.Value, DateTimeKind.Utc);
                 item.SortTimestampUtcTicks = utc.Ticks;
 
-                // 若為純 UTC 標記（如 QuickTime creation_time 或 Pixel PXL_ 檔名），轉換為相簿主時區的當地牆上時間以便與照片顯示一致
-                if (!entry.ExplicitUtcOffset.HasValue && albumDominantOffset.HasValue)
+                if (entry.ExplicitUtcOffset.HasValue)
+                {
+                    item.CaptureTime = DateTime.SpecifyKind(utc + entry.ExplicitUtcOffset.Value, DateTimeKind.Unspecified);
+                }
+                else if (albumDominantOffset.HasValue)
                 {
                     item.CaptureTime = DateTime.SpecifyKind(utc + albumDominantOffset.Value, DateTimeKind.Unspecified);
                 }
-                else if (entry.ExplicitUtcOffset.HasValue)
+                else
                 {
-                    item.CaptureTime = DateTime.SpecifyKind(utc + entry.ExplicitUtcOffset.Value, DateTimeKind.Unspecified);
+                    item.CaptureTime = DateTime.SpecifyKind(utc.ToLocalTime(), DateTimeKind.Unspecified);
                 }
             }
             else
             {
-                // 牆上時間（如傳統無時區 EXIF DateTimeOriginal 或檔名時間）：套用該檔案自身時區，若無則套用相簿主時區，最後回退系統本機時區
+                // 牆上時間（統一轉為 DateTimeKind.Unspecified 防止跨電腦 JSON 序列化時附加本機時區偏移）
                 DateTime wall = DateTime.SpecifyKind(item.CaptureTime, DateTimeKind.Unspecified);
+                item.CaptureTime = wall;
                 TimeSpan effectiveOffset = entry.ExplicitUtcOffset
                     ?? albumDominantOffset
                     ?? SafeGetLocalUtcOffset(wall);
@@ -277,8 +288,9 @@ public sealed partial class MediaScannerService
         string appBaseNorm = SafeNormalizeOrEmpty(PortableEnvironment.AppBaseDirectory);
         string appDataNorm = SafeNormalizeOrEmpty(PortableEnvironment.DataDirectory);
         string appCacheNorm = SafeNormalizeOrEmpty(PortableEnvironment.WorkCacheDirectory);
+        string? excludePhysical = ResolvePhysicalPathOrDefault(excludeSubDir);
 
-        // 預先將根目錄與所有上層祖先目錄加入已造訪集合，徹底杜絕子目錄 Junction 指回上層造成無窮迴圈！
+        // 預先將根目錄（及其解析後之實體目標）與所有上層祖先目錄加入已造訪集合，徹底杜絕子目錄 Junction 指回上層造成無窮迴圈！
         SeedVisitedWithAncestors(rootDir, visitedPhysicalDirs);
         pendingDirs.Push(rootDir);
 
@@ -314,23 +326,42 @@ public sealed partial class MediaScannerService
                         continue;
                     }
 
-                    // 關鍵：僅對真正的目錄符號連結/Junction (LinkTarget != null) 解析實體路徑去重，完整支援 OneDrive / iCloud 雲端同步資料夾！
                     string physicalKey = normSub;
+                    string? linkTarget = null;
                     try
                     {
-                        if (subDirInfo.LinkTarget != null)
-                        {
-                            FileSystemInfo? target = subDirInfo.ResolveLinkTarget(returnFinalTarget: true);
-                            if (target != null)
-                            {
-                                physicalKey = PortableEnvironment.NormalizeDirectoryPath(target.FullName);
-                            }
-                        }
+                        linkTarget = subDirInfo.LinkTarget;
                     }
                     catch
                     {
                         continue;
                     }
+
+                    if (linkTarget != null)
+                    {
+                        // 支援 Windows 磁碟區掛載點 (Volume Mount Point: \\?\Volume{GUID}\)
+                        if (linkTarget.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+                        {
+                            physicalKey = linkTarget.TrimEnd('\\');
+                        }
+                        else
+                        {
+                            try
+                            {
+                                FileSystemInfo? target = subDirInfo.ResolveLinkTarget(returnFinalTarget: true);
+                                if (target == null || !target.Exists)
+                                    continue;
+                                physicalKey = PortableEnvironment.NormalizeDirectoryPath(target.FullName);
+                            }
+                            catch
+                            {
+                                continue;
+                            }
+                        }
+                    }
+
+                    if (excludePhysical != null && string.Equals(physicalKey, excludePhysical, StringComparison.OrdinalIgnoreCase))
+                        continue;
 
                     if (!visitedPhysicalDirs.Add(physicalKey))
                         continue;
@@ -376,6 +407,28 @@ public sealed partial class MediaScannerService
         return result;
     }
 
+    private static string? ResolvePhysicalPathOrDefault(string? dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath))
+            return null;
+
+        try
+        {
+            var di = new DirectoryInfo(PortableEnvironment.ToExtendedSyntaxPath(dirPath));
+            if (di.LinkTarget != null && !di.LinkTarget.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+            {
+                var resolved = di.ResolveLinkTarget(returnFinalTarget: true);
+                if (resolved != null)
+                    return PortableEnvironment.NormalizeDirectoryPath(resolved.FullName);
+            }
+            return PortableEnvironment.NormalizeDirectoryPath(dirPath);
+        }
+        catch
+        {
+            return dirPath;
+        }
+    }
+
     private static void SeedVisitedWithAncestors(string rootDir, HashSet<string> visited)
     {
         try
@@ -385,11 +438,16 @@ public sealed partial class MediaScannerService
             {
                 string clean = PortableEnvironment.NormalizeDirectoryPath(cur.FullName);
                 visited.Add(clean);
-                if (cur.LinkTarget != null)
+                if (cur.LinkTarget != null && !cur.LinkTarget.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
                 {
                     FileSystemInfo? resolved = cur.ResolveLinkTarget(returnFinalTarget: true);
-                    if (resolved != null)
-                        visited.Add(PortableEnvironment.NormalizeDirectoryPath(resolved.FullName));
+                    if (resolved is DirectoryInfo resolvedDir)
+                    {
+                        for (DirectoryInfo? rCur = resolvedDir; rCur != null; rCur = rCur.Parent)
+                        {
+                            visited.Add(PortableEnvironment.NormalizeDirectoryPath(rCur.FullName));
+                        }
+                    }
                 }
             }
         }
@@ -423,8 +481,8 @@ public sealed partial class MediaScannerService
             SourceFileSizeBytes = fileInfo.Length
         };
 
-        TimeSpan? explicitOffset = null;
-        DateTime? rawUtcInstant = null;
+        TimeSpan? explicitOffset;
+        DateTime? rawUtcInstant;
 
         if (!isVideo)
         {
@@ -446,18 +504,11 @@ public sealed partial class MediaScannerService
         }
         else
         {
-            await PopulateVideoMetadataAsync(item, fileInfo, cleanFullPath, ct).ConfigureAwait(false);
-            explicitOffset = _lastVideoExplicitOffset.Value;
-            rawUtcInstant = _lastVideoUtcInstant.Value;
-            _lastVideoExplicitOffset.Value = null;
-            _lastVideoUtcInstant.Value = null;
+            (explicitOffset, rawUtcInstant) = await PopulateVideoMetadataAsync(item, fileInfo, cleanFullPath, ct).ConfigureAwait(false);
         }
 
         return new ScopedAnalyzedItem(item, explicitOffset, rawUtcInstant);
     }
-
-    private static readonly AsyncLocal<TimeSpan?> _lastVideoExplicitOffset = new();
-    private static readonly AsyncLocal<DateTime?> _lastVideoUtcInstant = new();
 
     private static string ExtractFirstLevelSubfolder(string relativePath)
     {
@@ -484,11 +535,24 @@ public sealed partial class MediaScannerService
         width = 0;
         height = 0;
 
-        bool mayBeAnimated = false;
         try
         {
-            if (ext.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
+            // 對於 .png 與 .apng，直接以結構化 Chunk Seek 掃描至第一個 IDAT 前（支援含 >4KB iCCP/eXIf/XMP 之動態 APNG，且靜態 PNG O(1) 早退！）
+            if (ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".apng", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryInspectApngDuration(filePath, out int frames, out double apngSec, out int pw, out int ph) && frames > 1)
+                {
+                    width = pw;
+                    height = ph;
+                    durationSeconds = Math.Clamp(apngSec, 0.1, 600.0);
+                    return true;
+                }
+                return false;
+            }
+
+            bool mayBeAnimated = false;
+            if (ext.Equals(".gif", StringComparison.OrdinalIgnoreCase))
             {
                 mayBeAnimated = true;
             }
@@ -497,7 +561,7 @@ public sealed partial class MediaScannerService
                 // WebP RIFF 標頭快速檢查 VP8X Animation 旗標位元 (Byte 20 bit 1 = 0x02)
                 Span<byte> hdr = stackalloc byte[32];
                 using var fs = PortableEnvironment.OpenExtendedFileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                int read = fs.Read(hdr);
+                int read = TryReadUpTo(fs, hdr);
                 if (read >= 21 &&
                     hdr[0] == (byte)'R' && hdr[1] == (byte)'I' && hdr[2] == (byte)'F' && hdr[3] == (byte)'F' &&
                     hdr[8] == (byte)'W' && hdr[9] == (byte)'E' && hdr[10] == (byte)'B' && hdr[11] == (byte)'P' &&
@@ -507,32 +571,13 @@ public sealed partial class MediaScannerService
                     mayBeAnimated = true;
                 }
             }
-            else if (ext.Equals(".png", StringComparison.OrdinalIgnoreCase))
-            {
-                // PNG 快速檢查 IDAT 前是否含有 acTL 動畫控制區塊
-                Span<byte> hdr = stackalloc byte[4096];
-                using var fs = PortableEnvironment.OpenExtendedFileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                int read = fs.Read(hdr);
-                if (read >= 32 && hdr[0] == 0x89 && hdr[1] == (byte)'P' && hdr[2] == (byte)'N' && hdr[3] == (byte)'G')
-                {
-                    ReadOnlySpan<byte> slice = hdr[..read];
-                    int actlIdx = slice.IndexOf("acTL"u8);
-                    int idatIdx = slice.IndexOf("IDAT"u8);
-                    if (actlIdx > 0 && (idatIdx < 0 || actlIdx < idatIdx))
-                    {
-                        mayBeAnimated = true;
-                    }
-                }
-            }
 
             if (!mayBeAnimated)
                 return false;
 
             // 對於 GIF / WebP 透過 MagickImageCollection.Ping 快速計算各幀延遲總和
-            if (ext.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
-                ext.Equals(".webp", StringComparison.OrdinalIgnoreCase))
+            using (var fs = PortableEnvironment.OpenExtendedFileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                using var fs = PortableEnvironment.OpenExtendedFileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 using var col = new MagickImageCollection();
                 col.Ping(fs);
                 if (col.Count > 1)
@@ -548,21 +593,7 @@ public sealed partial class MediaScannerService
                         if (delaySec <= 0.01) delaySec = 0.10;
                         totalSec += delaySec;
                     }
-                    durationSeconds = Math.Clamp(totalSec, 0.5, 600.0);
-                    return true;
-                }
-                return false;
-            }
-
-            // 對於 APNG 解析 acTL num_frames 與 fcTL 延遲
-            if (ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ||
-                ext.Equals(".apng", StringComparison.OrdinalIgnoreCase))
-            {
-                if (TryInspectApngDuration(filePath, out int frames, out double apngSec, out int pw, out int ph) && frames > 1)
-                {
-                    width = pw;
-                    height = ph;
-                    durationSeconds = Math.Clamp(apngSec, 0.5, 600.0);
+                    durationSeconds = Math.Clamp(totalSec, 0.1, 600.0);
                     return true;
                 }
             }
@@ -587,40 +618,62 @@ public sealed partial class MediaScannerService
             return false;
 
         Span<byte> sig = stackalloc byte[8];
-        if (fs.Read(sig) != 8 || sig[0] != 0x89 || sig[1] != (byte)'P')
+        ReadOnlySpan<byte> pngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        if (!TryReadExact(fs, sig) || !sig.SequenceEqual(pngSignature))
             return false;
 
         Span<byte> chunkHeader = stackalloc byte[8];
         Span<byte> buf = stackalloc byte[32];
+        int seenFctlCount = 0;
+        int chunkIterations = 0;
+        const int MaxChunks = 65536;
 
-        while (fs.Position + 12 <= fs.Length)
+        while (fs.Position + 12 <= fs.Length && chunkIterations++ < MaxChunks)
         {
-            if (fs.Read(chunkHeader) != 8) break;
-            uint len = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(chunkHeader[..4]);
+            if (!TryReadExact(fs, chunkHeader)) break;
+            uint len = BinaryPrimitives.ReadUInt32BigEndian(chunkHeader[..4]);
             ReadOnlySpan<byte> type = chunkHeader[4..8];
-            long nextChunkPos = fs.Position + len + 4; // +4 CRC
+            long nextChunkPos = fs.Position + (long)len + 4L; // +4 CRC
+            if (nextChunkPos > fs.Length || nextChunkPos <= fs.Position)
+                break;
 
             if (type.SequenceEqual("IHDR"u8) && len >= 8)
             {
-                if (fs.Read(buf[..8]) == 8)
+                if (TryReadExact(fs, buf[..8]))
                 {
-                    width = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buf[..4]);
-                    height = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buf[4..8]);
+                    uint rawW = BinaryPrimitives.ReadUInt32BigEndian(buf[..4]);
+                    uint rawH = BinaryPrimitives.ReadUInt32BigEndian(buf[4..8]);
+                    if (rawW > 0 && rawW <= 65535 && rawH > 0 && rawH <= 65535)
+                    {
+                        width = (int)rawW;
+                        height = (int)rawH;
+                    }
                 }
             }
             else if (type.SequenceEqual("acTL"u8) && len >= 8)
             {
-                if (fs.Read(buf[..8]) == 8)
+                if (TryReadExact(fs, buf[..8]))
                 {
-                    frameCount = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buf[..4]);
+                    uint rawFrames = BinaryPrimitives.ReadUInt32BigEndian(buf[..4]);
+                    if (rawFrames > 1 && rawFrames <= 1_000_000)
+                    {
+                        frameCount = (int)rawFrames;
+                    }
                 }
+            }
+            else if (type.SequenceEqual("IDAT"u8))
+            {
+                // 標準 APNG 規範：acTL 必須位於第一個 IDAT 之前；若遇 IDAT 仍無 acTL，立即 O(1) 結束靜態 PNG 探測！
+                if (frameCount <= 1)
+                    return false;
             }
             else if (type.SequenceEqual("fcTL"u8) && len >= 24)
             {
-                if (fs.Read(buf[..24]) == 24)
+                if (TryReadExact(fs, buf[..24]))
                 {
-                    ushort delayNum = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(buf[20..22]);
-                    ushort delayDen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(buf[22..24]);
+                    seenFctlCount++;
+                    ushort delayNum = BinaryPrimitives.ReadUInt16BigEndian(buf[20..22]);
+                    ushort delayDen = BinaryPrimitives.ReadUInt16BigEndian(buf[22..24]);
                     if (delayDen == 0) delayDen = 100;
                     double d = (double)delayNum / delayDen;
                     if (d <= 0.01) d = 0.10;
@@ -632,15 +685,32 @@ public sealed partial class MediaScannerService
                 break;
             }
 
-            if (nextChunkPos > fs.Length || nextChunkPos <= fs.Position - 8)
-                break;
             fs.Position = nextChunkPos;
         }
 
-        if (frameCount > 1 && totalSeconds <= 0.01)
-            totalSeconds = frameCount * 0.10;
+        if (frameCount > 1 && seenFctlCount > 1 && width > 0 && height > 0)
+        {
+            if (totalSeconds <= 0.01)
+                totalSeconds = seenFctlCount * 0.10;
+            return true;
+        }
 
-        return frameCount > 1;
+        return false;
+    }
+
+    private static bool TryReadExact(Stream stream, Span<byte> buffer) =>
+        TryReadUpTo(stream, buffer) == buffer.Length;
+
+    private static int TryReadUpTo(Stream stream, Span<byte> buffer)
+    {
+        int total = 0;
+        while (total < buffer.Length)
+        {
+            int r = stream.Read(buffer[total..]);
+            if (r <= 0) break;
+            total += r;
+        }
+        return total;
     }
 
     private static void PopulatePhotoMetadata(
@@ -700,22 +770,28 @@ public sealed partial class MediaScannerService
                 var ifd0 = directories.OfType<ExifIfd0Directory>().FirstOrDefault();
                 if (ifd0 != null && ifd0.TryGetDateTime(ExifDirectoryBase.TagDateTime, out DateTime dt0) && IsReasonableDate(dt0))
                 {
-                    exifTime = DateTime.SpecifyKind(dt0, DateTimeKind.Unspecified);
+                    string? subSec0 = subIfd?.GetString(ExifDirectoryBase.TagSubsecondTime);
+                    exifTime = ApplySubseconds(DateTime.SpecifyKind(dt0, DateTimeKind.Unspecified), subSec0);
                     timeSource = "EXIF DateTime";
+
+                    string? tz0 = subIfd?.GetString(ExifDirectoryBase.TagTimeZone);
+                    if (TryParseUtcOffsetString(tz0, out TimeSpan parsedTz0))
+                    {
+                        explicitOffset = parsedTz0;
+                    }
                 }
             }
 
-            // 若無 EXIF 0x9011 時區標籤，嘗試利用 GPS 衛星 UTC 時間反推拍攝地真實時區！
+            // 若無 EXIF 0x9011 時區標籤，嘗試利用 GPS 衛星 UTC 時間反推拍攝地真實時區（嚴格驗證貼近合法時區格點 <= 3 分鐘，排除室內陳舊 GPS 快取！）
             if (exifTime != null && explicitOffset == null)
             {
                 var gpsDir = directories.OfType<GpsDirectory>().FirstOrDefault();
-                if (gpsDir != null && gpsDir.TryGetGpsDate(out DateTime gpsUtc))
+                if (gpsDir != null && gpsDir.TryGetGpsDate(out DateTime gpsUtc) && IsReasonableDate(gpsUtc))
                 {
                     double diffMinutes = (exifTime.Value - DateTime.SpecifyKind(gpsUtc, DateTimeKind.Unspecified)).TotalMinutes;
-                    if (Math.Abs(diffMinutes) <= 15 * 60)
+                    if (TrySnapToValidTimeZoneOffset(diffMinutes, maxToleranceMinutes: 3.0, out TimeSpan gpsInferredTz))
                     {
-                        double roundedQuarterHours = Math.Round(diffMinutes / 15.0) * 15.0;
-                        explicitOffset = TimeSpan.FromMinutes(roundedQuarterHours);
+                        explicitOffset = gpsInferredTz;
                     }
                 }
             }
@@ -749,7 +825,7 @@ public sealed partial class MediaScannerService
         }
 
         // 第二道引擎：若為新款 HEIC / AVIF / JXL / RAW 等格式且第一道未讀出時間或尺寸，使用 Magick.NET Ping (搭配 using 杜絕原生記憶體洩漏！)
-        if (exifTime == null || item.SourceWidth == 0 || item.SourceHeight == 0)
+        if (exifTime == null || item.SourceWidth <= 0 || item.SourceHeight <= 0)
         {
             try
             {
@@ -778,14 +854,14 @@ public sealed partial class MediaScannerService
                             exifTime = ApplySubseconds(parsedExif, subSec);
                             explicitOffset ??= parsedOffset;
                             timeSource = "Magick EXIF";
-                        }
 
-                        if (explicitOffset == null)
-                        {
-                            string? tzTag = exifProfile.GetValue(ExifTag.OffsetTimeOriginal)?.Value
-                                         ?? exifProfile.GetValue(ExifTag.OffsetTime)?.Value;
-                            if (TryParseUtcOffsetString(tzTag, out TimeSpan off))
-                                explicitOffset = off;
+                            if (explicitOffset == null)
+                            {
+                                string? tzTag = exifProfile.GetValue(ExifTag.OffsetTimeOriginal)?.Value
+                                             ?? exifProfile.GetValue(ExifTag.OffsetTime)?.Value;
+                                if (TryParseUtcOffsetString(tzTag, out TimeSpan off))
+                                    explicitOffset = off;
+                            }
                         }
                     }
                 }
@@ -798,19 +874,16 @@ public sealed partial class MediaScannerService
 
         if (exifTime != null)
         {
-            item.CaptureTime = exifTime.Value;
+            item.CaptureTime = DateTime.SpecifyKind(exifTime.Value, DateTimeKind.Unspecified);
             item.TimeSource = timeSource;
             return;
         }
 
-        if (TryParseTimestampFromFileName(fileInfo.Name, out DateTime fnTime, out bool fnIsUtc))
+        if (TryParseTimestampFromFileName(fileInfo.Name, out DateTime fnWallTime, out DateTime? fnUtcInstant))
         {
-            item.CaptureTime = fnTime;
+            item.CaptureTime = fnWallTime;
             item.TimeSource = "FileName";
-            if (fnIsUtc)
-            {
-                rawUtcInstant = fnTime.ToUniversalTime();
-            }
+            rawUtcInstant = fnUtcInstant;
             return;
         }
 
@@ -819,7 +892,7 @@ public sealed partial class MediaScannerService
         item.TimeSource = "FileSystem";
     }
 
-    private static async Task PopulateVideoMetadataAsync(
+    private static async Task<(TimeSpan? ExplicitOffset, DateTime? RawUtcInstant)> PopulateVideoMetadataAsync(
         MediaItem item,
         FileInfo fileInfo,
         string cleanFullPath,
@@ -835,7 +908,6 @@ public sealed partial class MediaScannerService
 
         if (File.Exists(PortableEnvironment.FfprobePath))
         {
-            // 關鍵：使用 -i file:\\?\... 傳遞路徑，解決 >260 字元長路徑失敗以及 '-' 開頭檔名參數注入問題！
             var args = new List<string>
             {
                 "-v", "quiet",
@@ -859,8 +931,9 @@ public sealed partial class MediaScannerService
                     if (root.TryGetProperty("format", out JsonElement fmt))
                     {
                         if (fmt.TryGetProperty("duration", out JsonElement durEl) &&
+                            durEl.ValueKind == JsonValueKind.String &&
                             double.TryParse(durEl.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double dur) &&
-                            double.IsFinite(dur) && dur > 0)
+                            double.IsFinite(dur) && dur > 0 && dur <= 864_000.0)
                         {
                             formatDuration = dur;
                         }
@@ -871,7 +944,7 @@ public sealed partial class MediaScannerService
                             if (TryGetPropertyCaseInsensitive(tagsEl, "com.apple.quicktime.creationdate", out string? appleStr) &&
                                 !string.IsNullOrWhiteSpace(appleStr) &&
                                 DateTimeOffset.TryParse(appleStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTimeOffset appleDto) &&
-                                IsReasonableDate(appleDto.DateTime))
+                                IsReasonableDate(appleDto.DateTime) && IsReasonableDate(appleDto.UtcDateTime))
                             {
                                 appleCreationDate = appleDto;
                             }
@@ -896,7 +969,9 @@ public sealed partial class MediaScannerService
                     {
                         foreach (JsonElement stream in streamsEl.EnumerateArray())
                         {
-                            string codecType = stream.TryGetProperty("codec_type", out var ctProp) ? ctProp.GetString() ?? "" : "";
+                            string codecType = stream.TryGetProperty("codec_type", out var ctProp) && ctProp.ValueKind == JsonValueKind.String
+                                ? ctProp.GetString() ?? ""
+                                : "";
 
                             // 排除 MP4/MKV 內嵌封面縮圖軌 (attached_pic == 1)，只讀取真正的動態視訊串流
                             bool isAttachedPic = stream.TryGetProperty("disposition", out var dispEl) &&
@@ -906,25 +981,26 @@ public sealed partial class MediaScannerService
 
                             if (codecType == "video" && !isAttachedPic && !foundRealVideoStream)
                             {
-                                int w = stream.TryGetProperty("width", out var wProp) ? wProp.GetInt32() : 0;
-                                int h = stream.TryGetProperty("height", out var hProp) ? hProp.GetInt32() : 0;
+                                int w = stream.TryGetProperty("width", out var wProp) && wProp.ValueKind == JsonValueKind.Number ? wProp.GetInt32() : 0;
+                                int h = stream.TryGetProperty("height", out var hProp) && hProp.ValueKind == JsonValueKind.Number ? hProp.GetInt32() : 0;
                                 if (w > 0 && h > 0)
                                 {
                                     foundRealVideoStream = true;
-                                    item.SourceVideoCodec = stream.TryGetProperty("codec_name", out var cn) ? cn.GetString() ?? "" : "";
+                                    item.SourceVideoCodec = GetJsonStringOrDefault(stream, "codec_name");
                                     item.SourceWidth = w;
                                     item.SourceHeight = h;
-                                    item.ColorTransfer = stream.TryGetProperty("color_transfer", out var trProp) ? trProp.GetString() ?? "" : "";
-                                    item.ColorPrimaries = stream.TryGetProperty("color_primaries", out var prProp) ? prProp.GetString() ?? "" : "";
-                                    item.ColorSpace = stream.TryGetProperty("color_space", out var csProp) ? csProp.GetString() ?? "" : "";
+                                    item.ColorTransfer = GetJsonStringOrDefault(stream, "color_transfer");
+                                    item.ColorPrimaries = GetJsonStringOrDefault(stream, "color_primaries");
+                                    item.ColorSpace = GetJsonStringOrDefault(stream, "color_space");
+                                    item.ColorRange = GetJsonStringOrDefault(stream, "color_range");
 
-                                    if (stream.TryGetProperty("sample_aspect_ratio", out var sarProp))
+                                    if (stream.TryGetProperty("sample_aspect_ratio", out var sarProp) && sarProp.ValueKind == JsonValueKind.String)
                                     {
-                                        string? sarStr = sarProp.GetString();
-                                        item.HasNonSquareSar = IsNonSquareSampleAspectRatio(sarStr);
+                                        item.HasNonSquareSar = IsNonSquareSampleAspectRatio(sarProp.GetString());
                                     }
 
                                     if (stream.TryGetProperty("duration", out var sDur) &&
+                                        sDur.ValueKind == JsonValueKind.String &&
                                         double.TryParse(sDur.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double vd) &&
                                         double.IsFinite(vd) && vd > 0)
                                     {
@@ -952,7 +1028,7 @@ public sealed partial class MediaScannerService
                             }
                             else if (codecType == "audio" && !item.HasAudioStream)
                             {
-                                string aCodec = stream.TryGetProperty("codec_name", out var acProp) ? acProp.GetString() ?? "" : "";
+                                string aCodec = GetJsonStringOrDefault(stream, "codec_name");
                                 int channels = stream.TryGetProperty("channels", out var chProp) && chProp.ValueKind == JsonValueKind.Number
                                     ? chProp.GetInt32()
                                     : 0;
@@ -973,8 +1049,7 @@ public sealed partial class MediaScannerService
             }
         }
 
-        // 關鍵修正：只有當 ffprobe 成功執行且確認無視訊軌時，才標記 HasVideoStream = false（如純音訊 .mp4）；
-        // 若 ffprobe 因 NAS 網路延遲逾時，維持 HasVideoStream = true 交由 FFmpeg 正式解碼，絕不把真實影片誤變 1 秒黑畫面！
+        // 只有當 ffprobe 成功執行且確認無視訊軌時，才標記 HasVideoStream = false（如純音訊 .mp4）
         item.HasVideoStream = probeSucceeded ? foundRealVideoStream : true;
 
         double bestDur = videoStreamDuration > 0 ? Math.Max(formatDuration, videoStreamDuration) : formatDuration;
@@ -994,59 +1069,73 @@ public sealed partial class MediaScannerService
         {
             item.CaptureTime = DateTime.SpecifyKind(appleCreationDate.Value.DateTime, DateTimeKind.Unspecified);
             item.TimeSource = "Apple QuickTime creationdate";
-            _lastVideoExplicitOffset.Value = appleCreationDate.Value.Offset;
-            _lastVideoUtcInstant.Value = appleCreationDate.Value.UtcDateTime;
-            return;
+            return (appleCreationDate.Value.Offset, appleCreationDate.Value.UtcDateTime);
         }
 
-        bool hasFileNameTime = TryParseTimestampFromFileName(fileInfo.Name, out DateTime fnTime, out bool fnIsUtc);
+        bool hasFileNameTime = TryParseTimestampFromFileName(fileInfo.Name, out DateTime fnWallTime, out DateTime? fnUtcInstant);
 
-        // 2. 同時具有檔名時間與容器 creation_time (UTC)：比對推算起始時間與拍攝時區（Android/Samsung/GoPro MP4 標頭多寫入錄影結束時間！）
+        // 2. 同時具有檔名時間與容器 creation_time (UTC)：以起點/終點雙模型與物理因果律推算拍攝時區與起點
         if (creationUtc.HasValue && hasFileNameTime)
         {
-            if (fnIsUtc)
+            if (fnUtcInstant.HasValue)
             {
-                DateTime fnUtc = fnTime.ToUniversalTime();
-                DateTime startUtc = fnUtc <= creationUtc.Value ? fnUtc : creationUtc.Value;
-                item.CaptureTime = startUtc.ToLocalTime();
+                DateTime startUtc = fnUtcInstant.Value <= creationUtc.Value ? fnUtcInstant.Value : creationUtc.Value;
+                item.CaptureTime = DateTime.SpecifyKind(startUtc.ToLocalTime(), DateTimeKind.Unspecified);
                 item.TimeSource = "Video StartTime (UTC FileName+QuickTime)";
-                _lastVideoUtcInstant.Value = startUtc;
-                return;
+                return (null, startUtc);
             }
 
-            // 檢查本機時區下是否吻合
-            DateTime creationInLocal = creationUtc.Value.ToLocalTime();
-            double localDiffSec = Math.Abs((creationInLocal - fnTime).TotalSeconds);
-            if (localDiffSec <= item.SourceDurationSeconds + 120.0)
-            {
-                DateTime startLocal = fnTime < creationInLocal ? fnTime : creationInLocal;
-                TimeSpan localOff = SafeGetLocalUtcOffset(startLocal);
-                item.CaptureTime = DateTime.SpecifyKind(startLocal, DateTimeKind.Unspecified);
-                item.TimeSource = "Video StartTime (FileName+QuickTime)";
-                _lastVideoExplicitOffset.Value = localOff;
-                _lastVideoUtcInstant.Value = DateTime.SpecifyKind(startLocal - localOff, DateTimeKind.Utc);
-                return;
-            }
-
-            // 檢查跨時區旅遊情境：若 fnTime (當地錄影起點) 與 (creationUtc - duration) 相差整數 15 分鐘時區（-12h..+14h）
-            DateTime estStartUtc = item.IsDurationKnown
+            DateTime wallFn = DateTime.SpecifyKind(fnWallTime, DateTimeKind.Unspecified);
+            DateTime endModelStartUtc = item.IsDurationKnown
                 ? creationUtc.Value.AddSeconds(-item.SourceDurationSeconds)
                 : creationUtc.Value;
-            double rawTzMinutes = (DateTime.SpecifyKind(fnTime, DateTimeKind.Unspecified) - DateTime.SpecifyKind(estStartUtc, DateTimeKind.Unspecified)).TotalMinutes;
-            double snappedTzMinutes = Math.Round(rawTzMinutes / 15.0) * 15.0;
-            if (Math.Abs(snappedTzMinutes) <= 14 * 60 && Math.Abs(rawTzMinutes - snappedTzMinutes) <= 2.5)
+            DateTime beginModelStartUtc = creationUtc.Value;
+
+            double endDiffMin = (wallFn - DateTime.SpecifyKind(endModelStartUtc, DateTimeKind.Unspecified)).TotalMinutes;
+            double beginDiffMin = (wallFn - DateTime.SpecifyKind(beginModelStartUtc, DateTimeKind.Unspecified)).TotalMinutes;
+
+            bool endMatchesTz = TrySnapToValidTimeZoneOffset(endDiffMin, maxToleranceMinutes: 2.5, out TimeSpan endTz);
+            bool beginMatchesTz = TrySnapToValidTimeZoneOffset(beginDiffMin, maxToleranceMinutes: 2.5, out TimeSpan beginTz);
+
+            if (endMatchesTz || beginMatchesTz)
             {
-                TimeSpan inferredTz = TimeSpan.FromMinutes(snappedTzMinutes);
-                item.CaptureTime = DateTime.SpecifyKind(fnTime, DateTimeKind.Unspecified);
-                item.TimeSource = "Video StartTime (Inferred Travel TimeZone)";
-                _lastVideoExplicitOffset.Value = inferredTz;
-                _lastVideoUtcInstant.Value = DateTime.SpecifyKind(DateTime.SpecifyKind(fnTime, DateTimeKind.Unspecified) - inferredTz, DateTimeKind.Utc);
-                return;
+                TimeSpan chosenTz;
+                if (endMatchesTz && beginMatchesTz && endTz != beginTz)
+                {
+                    // 當片長剛好是 30/60 分鐘整倍數導致終點模型与起點模型同時命中不同時區時，利用物理因果律消歧義：
+                    // 若為 Android 錄影，或檔案最後寫入時間貼近 creationUtc，代表 creationUtc 必為封裝結束瞬間（終點模型）！
+                    bool isEndTimestampByCausality = isAndroidRecording ||
+                        Math.Abs((fileInfo.LastWriteTimeUtc - creationUtc.Value).TotalSeconds) <= 30.0;
+                    if (isEndTimestampByCausality)
+                    {
+                        chosenTz = endTz;
+                    }
+                    else
+                    {
+                        TimeSpan localOff = SafeGetLocalUtcOffset(wallFn);
+                        chosenTz = Math.Abs((endTz - localOff).TotalMinutes) <= Math.Abs((beginTz - localOff).TotalMinutes)
+                            ? endTz
+                            : beginTz;
+                    }
+                }
+                else
+                {
+                    chosenTz = endMatchesTz ? endTz : beginTz;
+                }
+
+                DateTime resolvedUtc = DateTime.SpecifyKind(wallFn - chosenTz, DateTimeKind.Utc);
+                item.CaptureTime = wallFn;
+                item.TimeSource = "Video StartTime (FileName+QuickTime)";
+                return (chosenTz, resolvedUtc);
             }
+
+            // 若檔名時間與容器 creation_time 相差超過 15 小時（如舊影片事後轉檔重封裝），優先信任檔名原始拍攝日期！
+            item.CaptureTime = wallFn;
+            item.TimeSource = "FileName";
+            return (null, null);
         }
 
         // 3. 僅有容器 creation_time (UTC)，無檔名時間（如相機 C0001.MP4 / DJI_0001.MP4）：
-        // 若為 Android 或檔案最後寫入時間與 creation_time 相差 <= 15 秒，代表標頭記錄的是「封裝結束瞬間」，自動扣除片長還原真實「按下錄影鍵瞬間」！
         if (creationUtc.HasValue)
         {
             DateTime effectiveUtc = creationUtc.Value;
@@ -1056,26 +1145,45 @@ public sealed partial class MediaScannerService
                 effectiveUtc = creationUtc.Value.AddSeconds(-item.SourceDurationSeconds);
             }
 
-            item.CaptureTime = effectiveUtc.ToLocalTime();
+            item.CaptureTime = DateTime.SpecifyKind(effectiveUtc.ToLocalTime(), DateTimeKind.Unspecified);
             item.TimeSource = "QuickTime creation_time (Start Adjusted)";
-            _lastVideoUtcInstant.Value = effectiveUtc;
-            return;
+            return (null, effectiveUtc);
         }
 
         if (hasFileNameTime)
         {
-            item.CaptureTime = fnTime;
+            item.CaptureTime = fnWallTime;
             item.TimeSource = "FileName";
-            if (fnIsUtc)
-            {
-                _lastVideoUtcInstant.Value = fnTime.ToUniversalTime();
-            }
-            return;
+            return (null, fnUtcInstant);
         }
 
         item.CaptureTime = GetBestFileSystemTime(fileInfo, out DateTime fallbackFsUtc);
-        _lastVideoUtcInstant.Value = fallbackFsUtc;
         item.TimeSource = "FileSystem";
+        return (null, fallbackFsUtc);
+    }
+
+    /// <summary>
+    /// 檢驗時間差（分鐘）是否貼近合法現代時區格點（-12:00 ～ +14:00，且分鐘為 :00、:30 或 :45）
+    /// </summary>
+    private static bool TrySnapToValidTimeZoneOffset(double rawMinutes, double maxToleranceMinutes, out TimeSpan snappedOffset)
+    {
+        snappedOffset = default;
+        if (!double.IsFinite(rawMinutes))
+            return false;
+
+        double snappedQuarter = Math.Round(rawMinutes / 15.0) * 15.0;
+        if (snappedQuarter < -12 * 60 || snappedQuarter > 14 * 60)
+            return false;
+
+        int rem = Math.Abs((int)Math.Round(snappedQuarter)) % 60;
+        if (rem is not (0 or 30 or 45))
+            return false;
+
+        if (Math.Abs(rawMinutes - snappedQuarter) > maxToleranceMinutes)
+            return false;
+
+        snappedOffset = TimeSpan.FromMinutes(snappedQuarter);
+        return true;
     }
 
     private static bool IsNonSquareSampleAspectRatio(string? sar)
@@ -1115,16 +1223,16 @@ public sealed partial class MediaScannerService
 
         string[] parts = s.Split(':');
         if (parts.Length == 2 &&
-            int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int h) &&
-            int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int m) &&
+            int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int h) &&
+            int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int m) &&
             h <= 14 && m < 60)
         {
             offset = new TimeSpan(sign * h, sign * m, 0);
             return true;
         }
         if (parts.Length == 1 && s.Length == 4 &&
-            int.TryParse(s[..2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int h2) &&
-            int.TryParse(s[2..4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int m2) &&
+            int.TryParse(s[..2], NumberStyles.None, CultureInfo.InvariantCulture, out int h2) &&
+            int.TryParse(s[2..4], NumberStyles.None, CultureInfo.InvariantCulture, out int m2) &&
             h2 <= 14 && m2 < 60)
         {
             offset = new TimeSpan(sign * h2, sign * m2, 0);
@@ -1141,7 +1249,7 @@ public sealed partial class MediaScannerService
 
         if (DateTimeOffset.TryParseExact(
             cleaned,
-            ["yyyy:MM:dd HH:mm:sszzz", "yyyy-MM-ddTHH:mm:sszzz", "yyyy-MM-ddTHH:mm:ssK"],
+            ["yyyy:MM:dd HH:mm:sszzz", "yyyy-MM-ddTHH:mm:sszzz", "yyyy-MM-ddTHH:mm:ssK", "yyyy-MM-ddTHH:mm:ss.fffzzz", "yyyy-MM-ddTHH:mm:ss.fffK"],
             CultureInfo.InvariantCulture,
             DateTimeStyles.None,
             out DateTimeOffset dto))
@@ -1155,7 +1263,8 @@ public sealed partial class MediaScannerService
         [
             "yyyy:MM:dd HH:mm:ss",
             "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-ddTHH:mm:ss"
+            "yyyy-MM-ddTHH:mm:ss",
+            "yyyy-MM-ddTHH:mm:ss.fff"
         ];
         if (DateTime.TryParseExact(cleaned, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
         {
@@ -1163,8 +1272,9 @@ public sealed partial class MediaScannerService
             return true;
         }
 
-        if (DateTime.TryParse(cleaned, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out dt))
+        if (DateTime.TryParse(cleaned, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
         {
+            dt = DateTime.SpecifyKind(dt, DateTimeKind.Unspecified);
             return true;
         }
 
@@ -1174,29 +1284,26 @@ public sealed partial class MediaScannerService
     public static bool TryParseTimestampFromFileName(string fileName, out DateTime result) =>
         TryParseTimestampFromFileName(fileName, out result, out _);
 
-    public static bool TryParseTimestampFromFileName(string fileName, out DateTime result, out bool isExplicitUtc)
+    public static bool TryParseTimestampFromFileName(string fileName, out DateTime wallTime, out DateTime? explicitUtcInstant)
     {
-        isExplicitUtc = false;
+        explicitUtcInstant = null;
         string stem = Path.GetFileNameWithoutExtension(fileName);
 
-        // 1. Google Pixel 專屬 PXL_yyyyMMdd_HHmmssfff (UTC + 毫秒)
+        // 1. Google Pixel 專屬 PXL_yyyyMMdd_HHmmssfff (直接保留原始 UTC 瞬間，杜絕夏令時 Local 往返誤差！)
         Match px = PixelFileNameRegex().Match(stem);
-        if (px.Success)
+        if (px.Success && TryConstructDate(px, out DateTime utcDt))
         {
-            if (TryConstructDate(px, out DateTime utcDt))
+            string msRaw = px.Groups["ms"].Value;
+            if (!string.IsNullOrEmpty(msRaw) && int.TryParse(msRaw.PadRight(3, '0'), out int ms))
             {
-                string msRaw = px.Groups["ms"].Value;
-                if (!string.IsNullOrEmpty(msRaw) && int.TryParse(msRaw.PadRight(3, '0'), out int ms))
-                {
-                    utcDt = utcDt.AddMilliseconds(ms);
-                }
-                utcDt = DateTime.SpecifyKind(utcDt, DateTimeKind.Utc);
-                if (IsReasonableDate(utcDt))
-                {
-                    isExplicitUtc = true;
-                    result = utcDt.ToLocalTime();
-                    return true;
-                }
+                utcDt = utcDt.AddMilliseconds(ms);
+            }
+            utcDt = DateTime.SpecifyKind(utcDt, DateTimeKind.Utc);
+            if (IsReasonableDate(utcDt))
+            {
+                explicitUtcInstant = utcDt;
+                wallTime = DateTime.SpecifyKind(utcDt.ToLocalTime(), DateTimeKind.Unspecified);
+                return true;
             }
         }
 
@@ -1204,7 +1311,7 @@ public sealed partial class MediaScannerService
         Match m = FileNameTimestampRegex().Match(stem);
         if (m.Success && TryConstructDate(m, out DateTime localDt) && IsReasonableDate(localDt))
         {
-            result = DateTime.SpecifyKind(localDt, DateTimeKind.Local);
+            wallTime = DateTime.SpecifyKind(localDt, DateTimeKind.Unspecified);
             return true;
         }
 
@@ -1217,8 +1324,8 @@ public sealed partial class MediaScannerService
                 DateTimeOffset dto = DateTimeOffset.FromUnixTimeMilliseconds(epochMs);
                 if (dto.Year >= 1995 && dto.UtcDateTime <= DateTime.UtcNow.AddDays(3))
                 {
-                    isExplicitUtc = true;
-                    result = dto.LocalDateTime;
+                    explicitUtcInstant = dto.UtcDateTime;
+                    wallTime = DateTime.SpecifyKind(dto.LocalDateTime, DateTimeKind.Unspecified);
                     return true;
                 }
             }
@@ -1234,17 +1341,17 @@ public sealed partial class MediaScannerService
             int d = int.Parse(wa.Groups["d"].Value, CultureInfo.InvariantCulture);
             try
             {
-                var dt = new DateTime(y, mo, d, 12, 0, 0, DateTimeKind.Local);
+                var dt = new DateTime(y, mo, d, 12, 0, 0, DateTimeKind.Unspecified);
                 if (IsReasonableDate(dt))
                 {
-                    result = dt;
+                    wallTime = dt;
                     return true;
                 }
             }
             catch { }
         }
 
-        result = default;
+        wallTime = default;
         return false;
     }
 
@@ -1286,18 +1393,20 @@ public sealed partial class MediaScannerService
     }
 
     /// <summary>
-    /// 支援 1900 年後的老照片掃描檔，同時精準排除 QuickTime 1904-01-01、Unix 1970-01-01 與相機沒電重設的 1980-01-01 00:00:00 假預設值
+    /// 支援 1900 年後的老照片掃描檔，同時精準排除 QuickTime 1904-01-01、Unix 1970-01-01 與 FAT 相機沒電重設的 1980-01-01 假預設值（含跨時區 ±24h 邊界）
     /// </summary>
     private static bool IsReasonableDate(DateTime dt)
     {
-        if (dt.Year < 1900 || dt > DateTime.Now.AddDays(3))
+        DateTime maxAllowed = dt.Kind == DateTimeKind.Utc ? DateTime.UtcNow.AddDays(3) : DateTime.Now.AddDays(3);
+        if (dt.Year < 1900 || dt > maxAllowed)
             return false;
 
-        if (dt.Year == 1904 && dt.Month == 1 && dt.Day <= 2)
+        DateTime unspec = DateTime.SpecifyKind(dt, DateTimeKind.Unspecified);
+        if (Math.Abs((unspec - new DateTime(1904, 1, 1, 0, 0, 0)).TotalHours) <= 24.0)
             return false;
-        if (dt.Year == 1970 && dt.Month == 1 && dt.Day <= 2)
+        if (Math.Abs((unspec - new DateTime(1970, 1, 1, 0, 0, 0)).TotalHours) <= 24.0)
             return false;
-        if (dt.Year == 1980 && dt.Month == 1 && dt.Day == 1 && dt.Hour == 0 && dt.Minute == 0 && dt.Second == 0)
+        if (Math.Abs((unspec - new DateTime(1980, 1, 1, 0, 0, 0)).TotalHours) <= 24.0)
             return false;
 
         return true;
@@ -1305,13 +1414,13 @@ public sealed partial class MediaScannerService
 
     private static DateTime GetBestFileSystemTime(FileInfo fi, out DateTime bestUtc)
     {
-        DateTime writeLocal = fi.LastWriteTime;
-        DateTime createLocal = fi.CreationTime;
+        DateTime writeLocal = DateTime.SpecifyKind(fi.LastWriteTime, DateTimeKind.Unspecified);
+        DateTime createLocal = DateTime.SpecifyKind(fi.CreationTime, DateTimeKind.Unspecified);
         DateTime writeUtc = fi.LastWriteTimeUtc;
         DateTime createUtc = fi.CreationTimeUtc;
 
-        bool wOk = IsReasonableDate(writeLocal);
-        bool cOk = IsReasonableDate(createLocal);
+        bool wOk = IsReasonableDate(writeUtc) && IsReasonableDate(writeLocal);
+        bool cOk = IsReasonableDate(createUtc) && IsReasonableDate(createLocal);
 
         if (wOk && cOk)
         {
@@ -1330,8 +1439,15 @@ public sealed partial class MediaScannerService
             return writeLocal;
         }
 
-        bestUtc = createUtc;
-        return createLocal;
+        if (cOk)
+        {
+            bestUtc = createUtc;
+            return createLocal;
+        }
+
+        // 若檔案系統時間損毀為 1601/1970/1980，退回安全基準時間避免溢位
+        bestUtc = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        return new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
     }
 
     private static int ParseFirstInt(string? text)
@@ -1342,13 +1458,25 @@ public sealed partial class MediaScannerService
         return int.TryParse(digits, out int val) ? val : 0;
     }
 
+    private static string GetJsonStringOrDefault(JsonElement obj, string propName)
+    {
+        if (obj.ValueKind == JsonValueKind.Object &&
+            obj.TryGetProperty(propName, out JsonElement el) &&
+            el.ValueKind == JsonValueKind.String)
+        {
+            return el.GetString() ?? string.Empty;
+        }
+        return string.Empty;
+    }
+
     private static bool TryGetPropertyCaseInsensitive(JsonElement obj, string name, out string? value)
     {
         if (obj.ValueKind == JsonValueKind.Object)
         {
             foreach (JsonProperty prop in obj.EnumerateObject())
             {
-                if (prop.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                if (prop.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                    prop.Value.ValueKind == JsonValueKind.String)
                 {
                     value = prop.Value.GetString();
                     return true;
@@ -1403,7 +1531,6 @@ public sealed partial class MediaScannerService
                         if (d != 0) return d;
                     }
 
-                    // 數值相同但前導零不同時（如 02 vs 2），較多前導零排前以保持穩定
                     int totalDigitsX = ex - ix;
                     int totalDigitsY = ey - iy;
                     if (totalDigitsX != totalDigitsY)

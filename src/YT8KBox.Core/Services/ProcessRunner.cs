@@ -100,8 +100,8 @@ public static class ProcessRunner
         try
         {
             await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
-            // WaitForExitAsync 返回後呼叫無參數 WaitForExit()，確保非同步 OutputDataReceived / ErrorDataReceived 管線緩衝區 100% 讀取完畢！
-            process.WaitForExit();
+            // WaitForExitAsync 返回後呼叫有界 WaitForExit(2000)，確保非同步管線緩衝區讀取完畢且不因防毒殘留 Handle 無限卡死
+            process.WaitForExit(2000);
         }
         catch (OperationCanceledException)
         {
@@ -212,11 +212,15 @@ public static class ProcessRunner
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
     private static IntPtr CreateKillOnCloseJobObject()
     {
+        IntPtr hJob = IntPtr.Zero;
         try
         {
-            IntPtr hJob = CreateJobObjectW(IntPtr.Zero, null);
+            hJob = CreateJobObjectW(IntPtr.Zero, null);
             if (hJob == IntPtr.Zero)
                 return IntPtr.Zero;
 
@@ -224,6 +228,7 @@ public static class ProcessRunner
             info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
             if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, ref info, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))
             {
+                CloseHandle(hJob);
                 return IntPtr.Zero;
             }
 
@@ -231,6 +236,10 @@ public static class ProcessRunner
         }
         catch
         {
+            if (hJob != IntPtr.Zero)
+            {
+                try { CloseHandle(hJob); } catch { }
+            }
             return IntPtr.Zero;
         }
     }

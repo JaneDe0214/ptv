@@ -72,6 +72,8 @@ public sealed class BoxJob
     public string SourceFolderPath { get; set; } = string.Empty;
     public string OutputFolderPath { get; set; } = string.Empty;
     public string WorkCacheDirectoryPath { get; set; } = string.Empty;
+    public uint? SourceVolumeSerialNumber { get; set; }
+    public uint? OutputVolumeSerialNumber { get; set; }
     public string QualityPresetId { get; set; } = QualityPreset.Default.Id;
 
     /// <summary>

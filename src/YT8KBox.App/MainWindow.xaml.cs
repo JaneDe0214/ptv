@@ -32,15 +32,24 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 自動適配 1080p 筆電高 DPI 縮放（如 150% 下可用高度僅 ~672 DIPs），避免視窗底部超出工作列
+    /// 自動適配 1080p 筆電高 DPI 縮放（如 150% / 175% 下可用高度僅 ~590~672 DIPs），
+    /// 必要時動態下調 MinWidth/MinHeight（最低 800x520），徹底避免視窗底部超出工作列
     /// </summary>
     private void ClampWindowSizeToWorkArea()
     {
         Rect workArea = SystemParameters.WorkArea;
         if (workArea.Width > 400 && workArea.Height > 300)
         {
-            double maxSafeW = Math.Max(MinWidth, workArea.Width - 24);
-            double maxSafeH = Math.Max(MinHeight, workArea.Height - 24);
+            double availW = Math.Max(800, workArea.Width - 24);
+            double availH = Math.Max(520, workArea.Height - 24);
+
+            if (MinWidth > availW)
+                MinWidth = availW;
+            if (MinHeight > availH)
+                MinHeight = availH;
+
+            double maxSafeW = Math.Max(MinWidth, availW);
+            double maxSafeH = Math.Max(MinHeight, availH);
             if (Width > maxSafeW) Width = maxSafeW;
             if (Height > maxSafeH) Height = maxSafeH;
         }
@@ -58,6 +67,9 @@ public partial class MainWindow : Window
 
     private void BtnBrowseSource_Click(object sender, RoutedEventArgs e)
     {
+        if (_isClosingInProgress)
+            return;
+
         var dialog = new OpenFolderDialog
         {
             Title = "選擇包含照片與影片的根目錄資料夾（支援多選批次排入佇列）",
@@ -72,6 +84,9 @@ public partial class MainWindow : Window
 
     private void BtnBrowseOutput_Click(object sender, RoutedEventArgs e)
     {
+        if (_isClosingInProgress)
+            return;
+
         var dialog = new OpenFolderDialog
         {
             Title = "選擇 8K 影片箱與 YouTube 說明導航檔的輸出資料夾",
@@ -84,46 +99,80 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BtnAddAndStart_Click(object sender, RoutedEventArgs e)
+    private async void BtnAddAndStart_Click(object sender, RoutedEventArgs e)
     {
-        if (!_vm.AddJobFromInputs(startImmediately: true, out string err))
+        if (_isClosingInProgress)
+            return;
+
+        var (ok, err) = await _vm.AddJobFromInputsAsync(startImmediately: true);
+        if (!ok && !string.IsNullOrEmpty(err))
         {
             MessageBox.Show(this, err, "設定檢查提示", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
-    private void BtnEnqueueOnly_Click(object sender, RoutedEventArgs e)
+    private async void BtnEnqueueOnly_Click(object sender, RoutedEventArgs e)
     {
-        if (!_vm.AddJobFromInputs(startImmediately: false, out string err))
+        if (_isClosingInProgress)
+            return;
+
+        var (ok, err) = await _vm.AddJobFromInputsAsync(startImmediately: false);
+        if (!ok && !string.IsNullOrEmpty(err))
         {
             MessageBox.Show(this, err, "設定檢查提示", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
-    private void BtnStartQueue_Click(object sender, RoutedEventArgs e)
+    private async void BtnStartQueue_Click(object sender, RoutedEventArgs e)
     {
-        _vm.StartOrResumeQueue();
+        if (_isClosingInProgress)
+            return;
+
+        await _vm.StartOrResumeQueueAsync();
     }
 
     private async void BtnPauseQueue_Click(object sender, RoutedEventArgs e)
     {
+        if (_isClosingInProgress)
+            return;
+
         await _vm.PauseQueueAsync();
     }
 
     private void BtnMoveUp_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobUp();
     private void BtnMoveDown_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobDown();
-    private void BtnRetryJob_Click(object sender, RoutedEventArgs e) => _vm.RetrySelectedJob();
+
+    private async void BtnRetryJob_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var row = _vm.SelectedJobRow;
+        if (row == null)
+            return;
+
+        string targetJobId = row.JobId;
+        await _vm.RetryJobByIdAsync(targetJobId);
+    }
 
     private async void BtnRemoveJob_Click(object sender, RoutedEventArgs e)
     {
+        if (_isClosingInProgress)
+            return;
+
         var row = _vm.SelectedJobRow;
-        if (row == null) return;
+        if (row == null)
+            return;
+
+        // 在開啟模態 MessageBox 前先鎖定目標 JobId 與標題，防止對話框開啟期間背景刷新改變 SelectedJobRow 造成誤刪其他任務！
+        string targetJobId = row.JobId;
+        string targetTitle = row.Title;
 
         if (row.IsActivelyRunning)
         {
             var confirm = MessageBox.Show(
                 this,
-                $"任務「{row.Title}」目前正在處理中，確定要取消並從佇列移除嗎？",
+                $"任務「{targetTitle}」目前正在處理中，確定要取消並從佇列移除嗎？",
                 "確認移除執行中任務",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question);
@@ -131,18 +180,19 @@ public partial class MainWindow : Window
                 return;
         }
 
-        await _vm.RemoveSelectedJobAsync();
+        await _vm.RemoveJobByIdAsync(targetJobId);
     }
 
     private void BtnCopyDescription_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm.SelectedPart == null || string.IsNullOrWhiteSpace(_vm.SelectedPart.YouTubeDescription))
+        var part = _vm.SelectedPart;
+        if (part == null || string.IsNullOrWhiteSpace(part.YouTubeDescription))
         {
             MessageBox.Show(this, "請先選取已產出時間導航說明的 Part！", "複製提示", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        if (!TrySetClipboardTextWithRetry(_vm.SelectedPart.YouTubeDescription, out string? clipErr))
+        if (!TrySetClipboardTextWithRetry(part.YouTubeDescription, out string? clipErr))
         {
             MessageBox.Show(
                 this,
@@ -155,7 +205,7 @@ public partial class MainWindow : Window
 
         MessageBox.Show(
             this,
-            $"已複製 Part {_vm.SelectedPart.PartNumber} 的 YouTube 時間導航說明文字（共 {_vm.SelectedPart.DescriptionCharCount} 字，嚴格符合 5,000 字上限）！\n可直接貼入 YouTube Studio 影片說明欄。",
+            $"已複製 Part {part.PartNumber} 的 YouTube 時間導航說明文字（共 {part.DescriptionCharCount} 字，嚴格符合 5,000 字上限）！\n可直接貼入 YouTube Studio 影片說明欄。",
             "複製成功",
             MessageBoxButton.OK,
             MessageBoxImage.Information);
@@ -208,6 +258,13 @@ public partial class MainWindow : Window
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
+        if (_isClosingInProgress)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop)
             ? DragDropEffects.Copy
             : DragDropEffects.None;
@@ -216,6 +273,9 @@ public partial class MainWindow : Window
 
     private void Window_Drop(object sender, DragEventArgs e)
     {
+        if (_isClosingInProgress)
+            return;
+
         if (!e.Data.GetDataPresent(DataFormats.FileDrop))
             return;
 
@@ -244,7 +304,7 @@ public partial class MainWindow : Window
 
     private void HandleIncomingFolders(IReadOnlyList<string> folders)
     {
-        if (folders.Count == 0)
+        if (folders.Count == 0 || _isClosingInProgress)
             return;
 
         _vm.SourceFolderPath = folders[0];
@@ -292,12 +352,15 @@ public partial class MainWindow : Window
         if (_allowDirectClose)
             return;
 
-        // 一律先攔截關閉並防重入，確保非同步檢查點寫入 100% 完成後才安全關閉視窗
+        // 一律先攔截關閉並立即鎖定互動 (IsEnabled = false)，確保非同步檢查點寫入 100% 完成後才安全關閉視窗
         e.Cancel = true;
         if (_isClosingInProgress)
             return;
 
         _isClosingInProgress = true;
+        IsEnabled = false;
+        _vm.MarkClosing();
+
         if (_vm.IsQueueRunning)
         {
             Title = "正在安全儲存目前工作檢查點以便下次開機接續，請稍候...";

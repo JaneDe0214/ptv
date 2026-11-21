@@ -5,15 +5,18 @@ using YT8KBox.Core.Models;
 
 namespace YT8KBox.Core.Services;
 
+public sealed class LowDiskAutoPauseException(string message) : Exception(message);
+
 public readonly record struct VolumeSpaceInfo(
     bool IsValid,
     long AvailableFreeBytes,
     string DriveFormat,
     bool IsFat32,
-    string VolumeRoot);
+    string VolumeRoot,
+    uint VolumeSerialNumber);
 
 /// <summary>
-/// 純淨免安裝可攜環境管理：負責隨附解碼器定位、長路徑 (\\?\) 與特殊檔名安全轉換、磁碟容量探測，以及免管理員權限可攜資料目錄配置。
+/// 純淨免安裝可攜環境管理：負責隨附解碼器定位、長路徑 (\\?\) 與特殊檔名安全轉換、磁碟容量與磁碟硬體序號探測，以及免管理員權限可攜資料目錄配置。
 /// </summary>
 public static class PortableEnvironment
 {
@@ -21,7 +24,7 @@ public static class PortableEnvironment
 
     private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "CON", "PRN", "AUX", "NUL",
+        "CON", "PRN", "AUX", "NUL", "CLOCK$",
         "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
         "COM\u00B9", "COM\u00B2", "COM\u00B3",
         "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -63,6 +66,23 @@ public static class PortableEnvironment
         out ulong lpTotalNumberOfBytes,
         out ulong lpTotalNumberOfFreeBytes);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumePathNameW(
+        string lpszFileName,
+        [Out] StringBuilder lpszVolumePathName,
+        uint cchBufferLength);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeInformationW(
+        string lpRootPathName,
+        [Out] StringBuilder? lpVolumeNameBuffer,
+        uint nVolumeNameSize,
+        out uint lpVolumeSerialNumber,
+        out uint lpMaximumComponentLength,
+        out uint lpFileSystemFlags,
+        [Out] StringBuilder lpFileSystemNameBuffer,
+        uint nFileSystemNameSize);
+
     public static bool ValidateBundledTools(out string errorMessage)
     {
         bool hasFfmpeg = File.Exists(FfmpegPath);
@@ -83,18 +103,28 @@ public static class PortableEnvironment
 
     private static string ResolveWritableDirectory(string subFolderName)
     {
-        // 優先使用應用程式旁的目錄（完全綠色可攜，整包放隨身碟帶走時連佇列進度一起帶走）
+        // 1. 優先使用應用程式旁的目錄（完全綠色可攜，整包放隨身碟帶走時連佇列進度一起帶走）
         string portableCandidate = Path.Combine(AppBaseDirectory, subFolderName);
         if (TryEnsureWritableDirectory(portableCandidate))
         {
             return portableCandidate;
         }
 
-        // 若放在唯讀目錄或受保護路徑，無縫切換至標準使用者 LocalAppData（免管理員權限）
+        // 2. 若放在唯讀目錄或受保護路徑，無縫切換至標準使用者 LocalAppData（免管理員權限）
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string fallback = Path.Combine(localAppData, "YT8KBox", subFolderName);
-        Directory.CreateDirectory(fallback);
-        return fallback;
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            string fallback = Path.Combine(localAppData, "YT8KBox", subFolderName);
+            if (TryEnsureWritableDirectory(fallback))
+            {
+                return fallback;
+            }
+        }
+
+        // 3. 極端受限環境下回退至系統暫存目錄
+        string tempFallback = Path.Combine(Path.GetTempPath(), "YT8KBox", subFolderName);
+        Directory.CreateDirectory(ToExtendedSyntaxPath(tempFallback));
+        return tempFallback;
     }
 
     public static bool TryEnsureWritableDirectory(string dirPath)
@@ -122,7 +152,13 @@ public static class PortableEnvironment
     {
         if (!string.IsNullOrWhiteSpace(job.WorkCacheDirectoryPath))
         {
-            string relocated = TryRelocatePortablePath(job.WorkCacheDirectoryPath, isDirectory: true);
+            // WorkCacheDirectoryPath 內部包含唯一 128-bit JobId，無序號時亦可安全跨磁碟匹配該唯一目錄
+            string relocated = TryRelocatePortablePath(
+                job.WorkCacheDirectoryPath,
+                isDirectory: true,
+                expectedVolumeSerial: job.OutputVolumeSerialNumber,
+                requireExactUniqueToken: job.JobId);
+
             if (TryEnsureWritableDirectory(relocated))
             {
                 job.WorkCacheDirectoryPath = NormalizeDirectoryPath(relocated);
@@ -155,43 +191,110 @@ public static class PortableEnvironment
     }
 
     /// <summary>
-    /// 若外接硬碟或隨身碟跨電腦/重開機後磁碟機代號變更（例如 E:\ 變成 F:\），自動偵測並重定位對應存在的路徑
+    /// 嘗試讀取指定路徑所在磁碟分割區的 32-bit 檔案系統序號 (VolumeSerialNumber)，
+    /// 用於外接硬碟跨電腦變更磁碟代號時進行 100% 精準身分比對，杜絕誤綁 C:\ 系統碟同名資料夾！
     /// </summary>
-    public static string TryRelocatePortablePath(string storedPath, bool isDirectory)
+    public static bool TryGetVolumeSerialNumber(string path, out uint serialNumber)
+    {
+        serialNumber = 0;
+        var info = GetVolumeSpaceInfo(path);
+        if (info.IsValid && info.VolumeSerialNumber != 0)
+        {
+            serialNumber = info.VolumeSerialNumber;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 若外接硬碟或隨身碟跨電腦/重開機後磁碟機代號變更（例如 E:\ 變成 F:\），
+    /// 依據磁碟分割區序號 (expectedVolumeSerial) 或唯一任務識別碼安全重定位，嚴禁盲目重定位根目錄或無驗證同名資料夾！
+    /// </summary>
+    public static string TryRelocatePortablePath(
+        string storedPath,
+        bool isDirectory,
+        uint? expectedVolumeSerial = null,
+        string? requireExactUniqueToken = null)
     {
         if (string.IsNullOrWhiteSpace(storedPath))
             return storedPath;
 
-        string clean = StripExtendedPrefix(storedPath.Trim().Trim('"'));
+        string clean = StripExtendedPrefix(storedPath);
         bool existsNow = isDirectory
             ? Directory.Exists(ToExtendedSyntaxPath(clean))
             : File.Exists(ToExtendedSyntaxPath(clean));
+
         if (existsNow)
-            return clean;
-
-        if (clean.Length >= 3 && char.IsLetter(clean[0]) && clean[1] == ':' &&
-            (clean[2] == Path.DirectorySeparatorChar || clean[2] == Path.AltDirectorySeparatorChar))
         {
-            string relativeTail = clean[3..];
-            try
-            {
-                foreach (DriveInfo drive in DriveInfo.GetDrives())
-                {
-                    if (!drive.IsReady)
-                        continue;
+            if (!expectedVolumeSerial.HasValue || expectedVolumeSerial.Value == 0)
+                return clean;
 
-                    string candidate = Path.Combine(drive.RootDirectory.FullName, relativeTail);
-                    bool found = isDirectory
-                        ? Directory.Exists(ToExtendedSyntaxPath(candidate))
-                        : File.Exists(ToExtendedSyntaxPath(candidate));
-                    if (found)
-                        return candidate;
-                }
-            }
-            catch
+            if (TryGetVolumeSerialNumber(clean, out uint curSerial) && curSerial == expectedVolumeSerial.Value)
+                return clean;
+        }
+
+        if (clean.Length < 3 || !char.IsLetter(clean[0]) || clean[1] != ':' ||
+            (clean[2] != Path.DirectorySeparatorChar && clean[2] != Path.AltDirectorySeparatorChar))
+        {
+            return clean;
+        }
+
+        // 關鍵防護 1：若傳入純磁碟根目錄（如 E:\），relativeTail 為空，若無 VolumeSerialNumber 驗證，嚴禁跨碟匹配 C:\！
+        string relativeTail = clean[3..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        bool isDriveRootOnly = string.IsNullOrWhiteSpace(relativeTail);
+
+        bool hasStrongIdentity = (expectedVolumeSerial.HasValue && expectedVolumeSerial.Value != 0) ||
+                                 (!string.IsNullOrWhiteSpace(requireExactUniqueToken) &&
+                                  relativeTail.Contains(requireExactUniqueToken, StringComparison.OrdinalIgnoreCase));
+
+        // 關鍵防護 2：若既無磁碟硬體序號、亦無唯一 GUID Token，或為空尾巴根目錄且無序號，絕不盲目抓取其他磁碟同名資料夾！
+        if (!hasStrongIdentity || (isDriveRootOnly && (!expectedVolumeSerial.HasValue || expectedVolumeSerial.Value == 0)))
+        {
+            return clean;
+        }
+
+        try
+        {
+            foreach (DriveInfo drive in DriveInfo.GetDrives())
             {
-                // 忽略磁碟列舉例外
+              try
+              {
+                // 僅檢查本機固定硬碟與外接隨身碟，跳過光碟機與可能斷線阻塞 30 秒的網路磁碟機
+                if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable))
+                    continue;
+                if (!drive.IsReady)
+                    continue;
+
+                if (expectedVolumeSerial.HasValue && expectedVolumeSerial.Value != 0)
+                {
+                    if (!TryGetVolumeSerialNumber(drive.RootDirectory.FullName, out uint driveSerial) ||
+                        driveSerial != expectedVolumeSerial.Value)
+                    {
+                        continue;
+                    }
+                }
+
+                string candidate = isDriveRootOnly
+                    ? drive.RootDirectory.FullName
+                    : Path.Combine(drive.RootDirectory.FullName, relativeTail);
+
+                bool found = isDirectory
+                    ? Directory.Exists(ToExtendedSyntaxPath(candidate))
+                    : File.Exists(ToExtendedSyntaxPath(candidate));
+                if (found)
+                {
+                    return candidate;
+                }
+              }
+              catch
+              {
+                  // 單一異常磁碟（脫機讀卡機、BitLocker 鎖定）不中斷其餘磁碟比對
+              }
             }
+        }
+        catch
+        {
+            // 忽略磁碟列舉例外
         }
 
         return clean;
@@ -309,7 +412,15 @@ public static class PortableEnvironment
         if (string.IsNullOrWhiteSpace(path))
             return string.Empty;
 
-        string s = path.Trim().Trim('"').Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+        bool wasExtended = path.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase);
+        string s = wasExtended ? path : path.TrimStart().Trim('"');
+        s = s.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+
+        // 保留 Windows Volume GUID 路徑（如 \\?\Volume{...}\）不被截斷為相對字串
+        if (s.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+        {
+            return s;
+        }
         if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
         {
             return @"\\" + s[8..];
@@ -322,17 +433,23 @@ public static class PortableEnvironment
     }
 
     /// <summary>
-    /// 轉換為 Win32 長路徑語法 (\\?\C:\... 或 \\?\UNC\Server\Share\...)，突破 260 MAX_PATH 限制（尤其針對未內嵌 longPathAware 之外部處理程序）
+    /// 轉換為已正規化之 Win32 長路徑語法 (\\?\C:\... 或 \\?\UNC\Server\Share\...)，突破 260 MAX_PATH 限制
     /// </summary>
     public static string ToExtendedSyntaxPath(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
             return path;
 
-        if (path.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase))
-            return path;
+        string stripped = StripExtendedPrefix(path);
+        if (stripped.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+            return stripped;
 
-        string full = Path.GetFullPath(StripExtendedPrefix(path));
+        if (stripped.Length == 2 && char.IsLetter(stripped[0]) && stripped[1] == ':')
+        {
+            stripped += Path.DirectorySeparatorChar;
+        }
+
+        string full = Path.GetFullPath(stripped);
         if (full.StartsWith(@"\\", StringComparison.OrdinalIgnoreCase))
         {
             return @"\\?\UNC\" + full[2..];
@@ -350,7 +467,7 @@ public static class PortableEnvironment
         new(ToExtendedSyntaxPath(path), mode, access, share, bufferSize: 65536, useAsync: false);
 
     /// <summary>
-    /// 安全正規化目錄路徑：去除前後空白與雙引號，磁碟機根目錄（如 D:\）保留尾端斜線，一般資料夾與 UNC 路徑去除尾端斜線
+    /// 安全正規化目錄路徑：去除前後引號，磁碟機根目錄（如 D:\）保留尾端斜線，一般資料夾與 UNC 路徑去除尾端斜線
     /// </summary>
     public static string NormalizeDirectoryPath(string path)
     {
@@ -358,7 +475,9 @@ public static class PortableEnvironment
         if (string.IsNullOrWhiteSpace(cleaned))
             throw new ArgumentException("目錄路徑不可為空白。", nameof(path));
 
-        // 修正輸入 "D:" 無斜線時被當作工作目錄相對路徑
+        if (cleaned.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+            return cleaned;
+
         if (cleaned.Length == 2 && char.IsLetter(cleaned[0]) && cleaned[1] == ':')
         {
             cleaned += Path.DirectorySeparatorChar;
@@ -404,9 +523,10 @@ public static class PortableEnvironment
     }
 
     /// <summary>
-    /// 淨化 Windows 安全檔名：過濾非法字元、尾端句點/空白、開頭連字號、Windows 保留裝置名稱 (CON/NUL/AUX/COM1..)，並依字素叢集安全截斷長度
+    /// 淨化 Windows 安全檔名：過濾非法字元、尾端句點/空白、開頭連字號、Windows 保留裝置名稱 (CON/NUL/AUX/CLOCK$/COM1..)，
+    /// 並同時控制字素叢集數與 UTF-16 長度（<= 160 WCHAR），確保複合 Emoji 加上後綴亦絕不超過 NTFS 255 WCHAR 上限！
     /// </summary>
-    public static string SanitizeSafeFileName(string? rawName, int maxTextElements = 140)
+    public static string SanitizeSafeFileName(string? rawName, int maxTextElements = 110)
     {
         if (string.IsNullOrWhiteSpace(rawName))
             return "YT8KBox_Archive";
@@ -436,16 +556,34 @@ public static class PortableEnvironment
             }
         }
 
-        string cleaned = sb.ToString().Trim().TrimEnd('.', ' ').TrimStart('-').Trim();
+        string cleaned = sb.ToString().TrimStart('-', '.', ' ').TrimEnd('.', ' ');
         if (string.IsNullOrWhiteSpace(cleaned))
             return "YT8KBox_Archive";
 
-        // 依 Unicode 字素叢集 (Grapheme Cluster) 安全截斷，絕不切斷 Emoji Surrogate Pair
+        // 依 Unicode 字素叢集 (Grapheme Cluster) 安全截斷，同時確保 UTF-16 WCHAR 長度 <= 160
         var si = new StringInfo(cleaned);
-        if (si.LengthInTextElements > maxTextElements)
+        int keepElements = Math.Min(si.LengthInTextElements, maxTextElements);
+        while (keepElements > 0)
         {
-            cleaned = si.SubstringByTextElements(0, maxTextElements).TrimEnd('.', ' ').Trim();
+            string sub = si.SubstringByTextElements(0, keepElements);
+            if (sub.Length <= 160)
+            {
+                cleaned = sub;
+                break;
+            }
+            keepElements--;
         }
+
+        if (cleaned.Length > 160)
+        {
+            int cut = 160;
+            if (char.IsHighSurrogate(cleaned[cut - 1])) cut--;
+            cleaned = cleaned[..cut];
+        }
+
+        cleaned = cleaned.TrimStart('-', '.', ' ').TrimEnd('.', ' ');
+        if (string.IsNullOrWhiteSpace(cleaned))
+            return "YT8KBox_Archive";
 
         int dotIdx = cleaned.IndexOf('.');
         string stemBeforeFirstDot = dotIdx >= 0 ? cleaned[..dotIdx].Trim() : cleaned;
@@ -458,7 +596,7 @@ public static class PortableEnvironment
     }
 
     /// <summary>
-    /// 查詢指定資料夾所在磁碟分割區的可用剩餘空間與檔案系統格式（支援本機磁碟、外接硬碟、掛載點與 UNC 網路磁碟）
+    /// 查詢指定資料夾所在磁碟分割區的可用剩餘空間、檔案系統格式與硬體序號（支援本機磁碟、NTFS 資料夾掛載點與 UNC 網路磁碟）
     /// </summary>
     public static VolumeSpaceInfo GetVolumeSpaceInfo(string targetFolderPath)
     {
@@ -467,7 +605,7 @@ public static class PortableEnvironment
             string norm = NormalizeDirectoryPath(targetFolderPath);
             string? root = Path.GetPathRoot(norm);
 
-            // 嘗試找到目前已存在的最深上層目錄，支援掛載點與尚未建立之輸出子資料夾
+            // 找到目前已存在的最深上層目錄，支援掛載點與尚未建立之輸出子資料夾
             string existingDir = norm;
             while (!string.IsNullOrEmpty(existingDir) && !Directory.Exists(ToExtendedSyntaxPath(existingDir)))
             {
@@ -477,31 +615,72 @@ public static class PortableEnvironment
                 existingDir = parent;
             }
 
+            if (string.IsNullOrEmpty(existingDir) || !Directory.Exists(ToExtendedSyntaxPath(existingDir)))
+            {
+                existingDir = root ?? string.Empty;
+            }
+
             string driveFormat = string.Empty;
+            string resolvedVolRoot = root ?? existingDir;
+            uint volumeSerial = 0;
             long freeBytes = -1;
 
-            if (!string.IsNullOrEmpty(root) && !norm.StartsWith(@"\\", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(existingDir) && Directory.Exists(ToExtendedSyntaxPath(existingDir)))
+            {
+                string extDirWithSlash = EnsureTrailingSlash(ToExtendedSyntaxPath(existingDir));
+
+                // 1. 取得可用剩餘位元組（補齊尾端反斜線以符合 Win32 UNC GetDiskFreeSpaceExW 規範）
+                if (GetDiskFreeSpaceExW(extDirWithSlash, out ulong availToCaller, out _, out _))
+                {
+                    freeBytes = availToCaller > long.MaxValue ? long.MaxValue : (long)availToCaller;
+                }
+
+                // 2. 透過 GetVolumePathNameW + GetVolumeInformationW 取得真實掛載點之檔案系統格式與 VolumeSerialNumber
+                var volPathSb = new StringBuilder(512);
+                string volumeRootForInfo = extDirWithSlash;
+                if (GetVolumePathNameW(extDirWithSlash, volPathSb, (uint)volPathSb.Capacity) && volPathSb.Length > 0)
+                {
+                    volumeRootForInfo = EnsureTrailingSlash(volPathSb.ToString());
+                    resolvedVolRoot = StripExtendedPrefix(volumeRootForInfo);
+                }
+
+                var fsNameSb = new StringBuilder(64);
+                if (GetVolumeInformationW(
+                    volumeRootForInfo,
+                    null,
+                    0,
+                    out uint serial,
+                    out _,
+                    out _,
+                    fsNameSb,
+                    (uint)fsNameSb.Capacity))
+                {
+                    volumeSerial = serial;
+                    if (fsNameSb.Length > 0)
+                    {
+                        driveFormat = fsNameSb.ToString();
+                    }
+                }
+            }
+
+            if ((freeBytes < 0 || string.IsNullOrEmpty(driveFormat)) &&
+                !string.IsNullOrEmpty(root) &&
+                !norm.StartsWith(@"\\", StringComparison.OrdinalIgnoreCase))
             {
                 try
                 {
                     var di = new DriveInfo(root);
                     if (di.IsReady)
                     {
-                        driveFormat = di.DriveFormat ?? string.Empty;
-                        freeBytes = di.AvailableFreeSpace;
+                        if (string.IsNullOrEmpty(driveFormat))
+                            driveFormat = di.DriveFormat ?? string.Empty;
+                        if (freeBytes < 0)
+                            freeBytes = di.AvailableFreeSpace;
                     }
                 }
                 catch
                 {
-                    // 交由 GetDiskFreeSpaceExW 備援
-                }
-            }
-
-            if (!string.IsNullOrEmpty(existingDir) && Directory.Exists(ToExtendedSyntaxPath(existingDir)))
-            {
-                if (GetDiskFreeSpaceExW(ToExtendedSyntaxPath(existingDir), out ulong availToCaller, out _, out _))
-                {
-                    freeBytes = availToCaller > long.MaxValue ? long.MaxValue : (long)availToCaller;
+                    // Ignore
                 }
             }
 
@@ -509,7 +688,7 @@ public static class PortableEnvironment
             {
                 bool isFat32 = driveFormat.Equals("FAT32", StringComparison.OrdinalIgnoreCase) ||
                                driveFormat.Equals("FAT", StringComparison.OrdinalIgnoreCase);
-                return new VolumeSpaceInfo(true, freeBytes, driveFormat, isFat32, root ?? existingDir);
+                return new VolumeSpaceInfo(true, freeBytes, driveFormat, isFat32, resolvedVolRoot, volumeSerial);
             }
         }
         catch
@@ -517,6 +696,9 @@ public static class PortableEnvironment
             // Ignore
         }
 
-        return new VolumeSpaceInfo(false, -1, string.Empty, false, string.Empty);
+        return new VolumeSpaceInfo(false, -1, string.Empty, false, string.Empty, 0);
     }
+
+    private static string EnsureTrailingSlash(string path) =>
+        path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
 }

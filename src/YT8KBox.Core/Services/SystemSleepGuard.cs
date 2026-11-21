@@ -10,7 +10,7 @@ namespace YT8KBox.Core.Services;
 /// </summary>
 public sealed class SystemSleepGuard : IDisposable
 {
-    private const int PowerRequestContextVersion = 0;
+    private const uint PowerRequestContextVersion = 0;
     private const uint PowerRequestContextSimpleString = 0x00000001;
 
     private enum PowerRequestType
@@ -21,13 +21,20 @@ public sealed class SystemSleepGuard : IDisposable
         PowerRequestExecutionRequired = 3
     }
 
+    /// <summary>
+    /// 嚴格對齊 Windows SDK minwinbase.h REASON_CONTEXT 結構體大小（x64 精確 32 bytes / x86 精確 24 bytes），
+    /// 防止底層核心或 EDR Hook 執行 32-byte 結構體拷貝時發生分頁尾端越界讀取。
+    /// </summary>
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct ReasonContext
     {
-        public uint Version;
-        public uint Flags;
+        public uint Version;              // Offset 0..3   (4B)
+        public uint Flags;                // Offset 4..7   (4B)
         [MarshalAs(UnmanagedType.LPWStr)]
-        public string SimpleReasonString;
+        public string SimpleReasonString; // Offset 8..15  (8B on x64)
+        private uint _detailedReasonId;   // Offset 16..19 (4B) - 對齊 Detailed.LocalizedReasonId
+        private uint _detailedStrCount;   // Offset 20..23 (4B) - 對齊 Detailed.ReasonStringCount
+        private IntPtr _detailedStrings;  // Offset 24..31 (8B on x64) - 對齊 Detailed.ReasonStrings (Total = 32B)
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

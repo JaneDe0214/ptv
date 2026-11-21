@@ -14,19 +14,21 @@ if ($runningApp) {
     throw "偵測到 YT8KBox.exe 正在執行中，請先關閉程式後再執行打包腳本，以免檔案鎖定！"
 }
 
-# 先預備既有隨附的 ffmpeg.exe / ffprobe.exe（避免清理 dist\YT8KBox 時把唯一的工具來源刪掉）
+# 先預備既有隨附的 ffmpeg.exe / ffprobe.exe 與伴隨 DLL（避免清理 dist\YT8KBox 時把唯一的工具來源刪掉）
 $tempToolsBackup = Join-Path $env:TEMP ("yt8k_tools_bak_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
 $existingDistFfmpeg = Join-Path $toolsDir "ffmpeg.exe"
 $existingDistFfprobe = Join-Path $toolsDir "ffprobe.exe"
-if ((Test-Path $existingDistFfmpeg) -and (Test-Path $existingDistFfprobe)) {
+if ((Test-Path -LiteralPath $existingDistFfmpeg) -and (Test-Path -LiteralPath $existingDistFfprobe)) {
     New-Item -ItemType Directory -Force -Path $tempToolsBackup | Out-Null
-    Copy-Item -Force (Join-Path $toolsDir "*") $tempToolsBackup
+    Get-ChildItem -LiteralPath $toolsDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $tempToolsBackup $_.Name) -Force
+    }
 }
 
 try {
     Write-Host "[1/5] 清理並建立可攜版發佈目錄: $distDir" -ForegroundColor Cyan
-    if (Test-Path $distDir) {
-        Remove-Item -Recurse -Force $distDir
+    if (Test-Path -LiteralPath $distDir) {
+        Remove-Item -LiteralPath $distDir -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
     New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
@@ -47,47 +49,79 @@ try {
     }
 
     Write-Host "[3/5] 封裝靜態編譯版 FFmpeg / FFprobe 全格式硬體加速引擎..." -ForegroundColor Cyan
-    $ffmpegCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
-    $ffprobeCmd = Get-Command ffprobe -ErrorAction SilentlyContinue
+    $ffmpegPath = $null
+    $ffprobePath = $null
 
-    if ($ffmpegCmd -and $ffprobeCmd) {
+    # 優先順序：既有完整版 tools -> 系統 PATH (需同級或完整同時具備) -> WinGet Packages (優先挑選同目錄兼備 ffprobe 之完整版)
+    $bakFfmpeg = Join-Path $tempToolsBackup "ffmpeg.exe"
+    $bakFfprobe = Join-Path $tempToolsBackup "ffprobe.exe"
+
+    $ffmpegCmd = Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue
+    $ffprobeCmd = Get-Command ffprobe.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($ffmpegCmd -and $ffprobeCmd -and -not [string]::IsNullOrWhiteSpace($ffmpegCmd.Source) -and -not [string]::IsNullOrWhiteSpace($ffprobeCmd.Source) -and (Test-Path -LiteralPath $ffmpegCmd.Source) -and (Test-Path -LiteralPath $ffprobeCmd.Source)) {
         $ffmpegPath = $ffmpegCmd.Source
         $ffprobePath = $ffprobeCmd.Source
-    } elseif (Test-Path (Join-Path $tempToolsBackup "ffmpeg.exe")) {
-        $ffmpegPath = Join-Path $tempToolsBackup "ffmpeg.exe"
-        $ffprobePath = Join-Path $tempToolsBackup "ffprobe.exe"
+    } elseif ((Test-Path -LiteralPath $bakFfmpeg) -and (Test-Path -LiteralPath $bakFfprobe)) {
+        $ffmpegPath = $bakFfmpeg
+        $ffprobePath = $bakFfprobe
     } else {
         $wingetPkg = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
-        $ffmpegPath = Get-ChildItem -Path $wingetPkg -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-        $ffprobePath = Get-ChildItem -Path $wingetPkg -Filter "ffprobe.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+        if (Test-Path -LiteralPath $wingetPkg) {
+            $allFfmpeg = Get-ChildItem -LiteralPath $wingetPkg -Filter "ffmpeg.exe" -Recurse -File -ErrorAction SilentlyContinue
+            foreach ($cand in $allFfmpeg) {
+                $pairProbe = Join-Path (Split-Path -Parent $cand.FullName) "ffprobe.exe"
+                if (Test-Path -LiteralPath $pairProbe) {
+                    $ffmpegPath = $cand.FullName
+                    $ffprobePath = $pairProbe
+                    break
+                }
+            }
+            if (-not $ffmpegPath -and $allFfmpeg) {
+                $ffmpegPath = ($allFfmpeg | Select-Object -First 1).FullName
+            }
+            if (-not $ffprobePath) {
+                $ffprobePath = Get-ChildItem -LiteralPath $wingetPkg -Filter "ffprobe.exe" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+            }
+        }
     }
 
-    if (-not $ffmpegPath -or -not (Test-Path $ffmpegPath)) {
+    if (-not $ffmpegPath -or -not (Test-Path -LiteralPath $ffmpegPath)) {
         throw "找不到 ffmpeg.exe 可供封裝！"
     }
-    if (-not $ffprobePath -or -not (Test-Path $ffprobePath)) {
+    if (-not $ffprobePath -or -not (Test-Path -LiteralPath $ffprobePath)) {
         throw "找不到 ffprobe.exe 可供封裝！"
     }
 
-    Copy-Item -Force $ffmpegPath (Join-Path $toolsDir "ffmpeg.exe")
-    Copy-Item -Force $ffprobePath (Join-Path $toolsDir "ffprobe.exe")
+    Copy-Item -LiteralPath $ffmpegPath -Destination (Join-Path $toolsDir "ffmpeg.exe") -Force
+    Copy-Item -LiteralPath $ffprobePath -Destination (Join-Path $toolsDir "ffprobe.exe") -Force
 
-    # 若來源為 shared 版 FFmpeg，一併複製同目錄隨附 .dll
-    $ffSourceDir = Split-Path -Parent $ffmpegPath
-    Get-ChildItem -Path $ffSourceDir -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
-        Copy-Item -Force $_.FullName (Join-Path $toolsDir $_.Name)
+    # 若來源為 shared 版 FFmpeg/FFprobe，同時從兩者所在目錄複製隨附 .dll
+    $ffDirs = @((Split-Path -Parent $ffmpegPath), (Split-Path -Parent $ffprobePath)) | Select-Object -Unique
+    foreach ($dirItem in $ffDirs) {
+        if (Test-Path -LiteralPath $dirItem) {
+            Get-ChildItem -LiteralPath $dirItem -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $toolsDir $_.Name) -Force
+            }
+        }
     }
 
-    Write-Host "[4/5] 執行隨附解碼器完整性與版本自檢..." -ForegroundColor Cyan
-    $verOut = & (Join-Path $toolsDir "ffmpeg.exe") -version | Select-Object -First 1
+    Write-Host "[4/5] 執行隨附 FFmpeg 與 FFprobe 引擎完整性與版本自檢..." -ForegroundColor Cyan
+    $ffmpegVerLines = & (Join-Path $toolsDir "ffmpeg.exe") -version
     if ($LASTEXITCODE -ne 0) {
-        throw "隨附 ffmpeg.exe 自檢失敗！"
+        throw "隨附 ffmpeg.exe 自檢失敗（ExitCode=$LASTEXITCODE）！"
     }
-    Write-Host "  -> 隨附核心驗證通過: $verOut" -ForegroundColor Green
+    $verOutFfmpeg = $ffmpegVerLines | Select-Object -First 1
+    $ffprobeVerLines = & (Join-Path $toolsDir "ffprobe.exe") -version
+    if ($LASTEXITCODE -ne 0) {
+        throw "隨附 ffprobe.exe 自檢失敗（ExitCode=$LASTEXITCODE）！"
+    }
+    $verOutFfprobe = $ffprobeVerLines | Select-Object -First 1
+    Write-Host "  -> 隨附 FFmpeg  驗證通過: $verOutFfmpeg" -ForegroundColor Green
+    Write-Host "  -> 隨附 FFprobe 驗證通過: $verOutFfprobe" -ForegroundColor Green
 
     Write-Host "[5/5] 移除 Zone.Identifier 智慧封鎖標記並寫入隨身使用說明..." -ForegroundColor Cyan
-    Get-ChildItem -Path $distDir -Recurse -File | ForEach-Object {
-        Unblock-File -Path $_.FullName -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $distDir -Recurse -File | ForEach-Object {
+        Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue
     }
 
     if (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) {
@@ -102,11 +136,21 @@ try {
         $targetsToSign = @(
             (Join-Path $distDir "YT8KBox.exe"),
             (Join-Path $distDir "YT8KBox.dll"),
-            (Join-Path $distDir "YT8KBox.Core.dll")
+            (Join-Path $distDir "YT8KBox.Core.dll"),
+            (Join-Path $distDir "Magick.Native-Q16-x64.dll"),
+            (Join-Path $distDir "Magick.NET-Q16-x64.dll"),
+            (Join-Path $distDir "Magick.NET.Core.dll"),
+            (Join-Path $distDir "MetadataExtractor.dll"),
+            (Join-Path $distDir "XmpCore.dll"),
+            (Join-Path $toolsDir "ffmpeg.exe"),
+            (Join-Path $toolsDir "ffprobe.exe")
         )
         foreach ($t in $targetsToSign) {
-            if (Test-Path $t) {
-                Set-AuthenticodeSignature -FilePath $t -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com" | Out-Null
+            if (Test-Path -LiteralPath $t) {
+                $sig = Set-AuthenticodeSignature -LiteralPath $t -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com"
+                if ($sig.Status -ne "Valid" -and $sig.Status -ne "UnknownError") {
+                    Write-Warning "數位簽章警告 ($t): $($sig.StatusMessage)"
+                }
             }
         }
     }
@@ -129,7 +173,7 @@ try {
 - 內建全格式解碼：已隨附封裝 libheif / LibRaw / FFmpeg，完整支援 iPhone HEIC 照片、HEVC 10-bit 影片、
   相機 RAW、AVIF、動態 GIF/WebP/APNG、JXL、MOV、MP4、MKV、MTS 等超過 50 種格式零失敗。
 - 自動分 Part 與時間導航：嚴格依照 YouTube 十進位 256 GB (256,000,000,000 Bytes) 與 12 小時上限自動切分 Part，
-  並同步產出 5,000 字限制內的 YouTube 說明欄時間導航目錄（自動列出子資料夾，若無子資料夾則列出子檔案）。
+  並同步產出 5,000 字與 5,000 UTF-8 位元組雙重限制內的 YouTube 說明欄時間導航目錄（自動列出子資料夾，若無子資料夾則列出子檔案）。
 - 支援隨時暫停、多工作佇列、防系統睡眠保護、磁碟空間安全守護，以及關機後下次開機自動從斷點接續。
 "@
 
@@ -137,7 +181,7 @@ try {
     Write-Host "可攜版封裝完成！路徑: $distDir" -ForegroundColor Green
 }
 finally {
-    if (Test-Path $tempToolsBackup) {
-        Remove-Item -Recurse -Force $tempToolsBackup -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $tempToolsBackup) {
+        Remove-Item -LiteralPath $tempToolsBackup -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

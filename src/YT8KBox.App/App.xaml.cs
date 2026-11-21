@@ -19,21 +19,40 @@ public partial class App : Application
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
     private static extern bool IsIconic(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetLastActivePopup(IntPtr hWnd);
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        // 單一執行個體保護：防止使用者誤雙擊兩次開啟兩個視窗互搶 queue_state.json 造成進度覆寫！
+        // 單一執行個體保護：
+        // 1. 以 initiallyOwned:false + WaitOne(800ms) 並捕獲 AbandonedMutexException，防止前一個實例異常終止時誤鎖死
+        // 2. 未取得所有權時立即 Dispose，再等待並喚醒既有主視窗（含彈出對話框）
         try
         {
-            _singleInstanceMutex = new Mutex(initiallyOwned: true, @"Local\YT8KBox_SingleInstance_Mutex_v1", out _ownsMutex);
+            _singleInstanceMutex = new Mutex(initiallyOwned: false, @"Local\YT8KBox_SingleInstance_Mutex_v1");
+            try
+            {
+                _ownsMutex = _singleInstanceMutex.WaitOne(TimeSpan.FromMilliseconds(800));
+            }
+            catch (AbandonedMutexException)
+            {
+                _ownsMutex = true;
+            }
+
             if (!_ownsMutex)
             {
+                _singleInstanceMutex.Dispose();
+                _singleInstanceMutex = null;
                 ActivateExistingInstanceWindow();
                 Shutdown(0);
                 return;
@@ -41,7 +60,10 @@ public partial class App : Application
         }
         catch
         {
-            // 若受限環境無法建立命名 Mutex，允許正常啟動
+            // 若受限環境無法建立命名 Mutex，釋放半初始化物件並允許正常啟動
+            _singleInstanceMutex?.Dispose();
+            _singleInstanceMutex = null;
+            _ownsMutex = false;
         }
 
         // 於建立視窗前先行載入主題（預設自動跟隨 Windows 裝置深淺色主題），達成首幀零閃爍！
@@ -73,7 +95,7 @@ public partial class App : Application
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
-        // 當使用者直接點擊 Windows「重新啟動 / 關機」時，確保檢查點已安全寫入以便下次開機自動接續
+        // 當使用者直接點擊 Windows「重新啟動 / 關機」時，確保檢查點已以有界逾時安全寫入，以便下次開機自動接續
         if (MainWindow is MainWindow mw)
         {
             mw.FlushStateForSystemSessionEnding();
@@ -99,6 +121,7 @@ public partial class App : Application
             {
                 _singleInstanceMutex.Dispose();
                 _singleInstanceMutex = null;
+                _ownsMutex = false;
             }
         }
         base.OnExit(e);
@@ -109,25 +132,68 @@ public partial class App : Application
         try
         {
             int selfPid = Environment.ProcessId;
-            string selfName = Process.GetCurrentProcess().ProcessName;
-            foreach (Process p in Process.GetProcessesByName(selfName))
+            string selfName;
+            int selfSessionId;
+            using (Process current = Process.GetCurrentProcess())
             {
+                selfName = current.ProcessName;
+                selfSessionId = current.SessionId;
+            }
+
+            // 若使用者瞬間雙擊兩次，第一個程序可能剛開始建立視窗；最多重試 5 次（400ms）確保成功帶到最前
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                bool activated = false;
+                Process[] peers = Process.GetProcessesByName(selfName);
                 try
                 {
-                    if (p.Id != selfPid && p.MainWindowHandle != IntPtr.Zero)
+                    foreach (Process p in peers)
                     {
-                        if (IsIconic(p.MainWindowHandle))
+                        try
                         {
-                            ShowWindow(p.MainWindowHandle, SwRestore);
+                            if (p.Id == selfPid || p.SessionId != selfSessionId)
+                                continue;
+
+                            IntPtr hwnd = p.MainWindowHandle;
+                            if (hwnd == IntPtr.Zero)
+                                continue;
+
+                            IntPtr targetHwnd = GetLastActivePopup(hwnd);
+                            if (targetHwnd == IntPtr.Zero)
+                                targetHwnd = hwnd;
+
+                            if (IsIconic(hwnd))
+                            {
+                                ShowWindow(hwnd, SwRestore);
+                            }
+                            if (targetHwnd != hwnd && IsIconic(targetHwnd))
+                            {
+                                ShowWindow(targetHwnd, SwRestore);
+                            }
+
+                            BringWindowToTop(targetHwnd);
+                            SetForegroundWindow(targetHwnd);
+                            activated = true;
+                            break;
                         }
-                        SetForegroundWindow(p.MainWindowHandle);
-                        break;
+                        catch
+                        {
+                            // 單一行程存取失敗（跨 Session 權限或瞬間退出）不影響其他候選
+                        }
                     }
                 }
                 finally
                 {
-                    p.Dispose();
+                    foreach (Process p in peers)
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
                 }
+
+                if (activated)
+                    return;
+
+                Thread.Sleep(80);
             }
         }
         catch
