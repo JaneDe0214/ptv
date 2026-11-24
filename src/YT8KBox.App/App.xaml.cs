@@ -30,6 +30,23 @@ public partial class App : Application
     [DllImport("user32.dll")]
     private static extern IntPtr GetLastActivePopup(IntPtr hWnd);
 
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -86,6 +103,22 @@ public partial class App : Application
         {
             LogUnhandledException(args.Exception);
             args.SetObserved();
+        };
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex)
+            {
+                LogUnhandledException(ex);
+            }
+            try
+            {
+                if (MainWindow is MainWindow mw)
+                {
+                    mw.FlushStateForSystemSessionEnding();
+                }
+            }
+            catch { }
         };
 
         var mainWindow = new MainWindow(IsAutoResumeLaunch);
@@ -154,7 +187,13 @@ public partial class App : Application
                             if (p.Id == selfPid || p.SessionId != selfSessionId)
                                 continue;
 
-                            IntPtr hwnd = p.MainWindowHandle;
+                            // 關鍵修正：Windows 11 中文/日文輸入法會注入可見的 UAC_InputIndicatorOverlayWnd 導致 Process.MainWindowHandle 誤判！
+                            // 優先透過 EnumWindows 精準鎖定真正的 WPF 主視窗 (HwndWrapper[YT8KBox...)，再回退 MainWindowHandle。
+                            IntPtr hwnd = FindRealMainWindowHandle((uint)p.Id);
+                            if (hwnd == IntPtr.Zero)
+                            {
+                                hwnd = p.MainWindowHandle;
+                            }
                             if (hwnd == IntPtr.Zero)
                                 continue;
 
@@ -200,6 +239,44 @@ public partial class App : Application
         {
             // Ignore
         }
+    }
+
+    private static IntPtr FindRealMainWindowHandle(uint targetPid)
+    {
+        IntPtr bestVisibleTitled = IntPtr.Zero;
+        IntPtr fallbackWpfWindow = IntPtr.Zero;
+
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid != targetPid)
+                return true;
+
+            var clsSb = new System.Text.StringBuilder(128);
+            GetClassNameW(hwnd, clsSb, clsSb.Capacity);
+            string clsName = clsSb.ToString();
+            if (!clsName.StartsWith("HwndWrapper[YT8KBox", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            var titleSb = new System.Text.StringBuilder(256);
+            GetWindowTextW(hwnd, titleSb, titleSb.Capacity);
+            string title = titleSb.ToString();
+
+            if (IsWindowVisible(hwnd) && title.Contains("YT8KBox", StringComparison.OrdinalIgnoreCase))
+            {
+                bestVisibleTitled = hwnd;
+                return false;
+            }
+
+            if (fallbackWpfWindow == IntPtr.Zero && !string.IsNullOrWhiteSpace(title))
+            {
+                fallbackWpfWindow = hwnd;
+            }
+
+            return true;
+        }, IntPtr.Zero);
+
+        return bestVisibleTitled != IntPtr.Zero ? bestVisibleTitled : fallbackWpfWindow;
     }
 
     private static void LogUnhandledException(Exception ex)

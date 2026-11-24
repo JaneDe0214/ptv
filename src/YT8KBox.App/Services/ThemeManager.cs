@@ -110,6 +110,13 @@ public static class ThemeManager
 
     public static void ApplyTheme(AppThemePreference preference, bool force = false)
     {
+        var app = Application.Current;
+        if (app != null && !app.Dispatcher.CheckAccess())
+        {
+            app.Dispatcher.BeginInvoke(() => ApplyTheme(preference, force));
+            return;
+        }
+
         bool useDark = preference switch
         {
             AppThemePreference.Dark => true,
@@ -175,7 +182,7 @@ public static class ThemeManager
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
                 writable: false);
 
-            object? val = key?.GetValue("AppsUseLightTheme");
+            object? val = key?.GetValue("AppsUseLightTheme") ?? key?.GetValue("SystemUsesLightTheme");
             if (val is int intVal)
             {
                 return intVal == 0;

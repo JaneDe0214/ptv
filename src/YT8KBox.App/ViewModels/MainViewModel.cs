@@ -543,7 +543,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         else
         {
-            SetOutputFolderAuto(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "YT8KBox_Output"));
+            string baseRoot = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+            if (string.IsNullOrWhiteSpace(baseRoot))
+                baseRoot = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(baseRoot))
+                baseRoot = PortableEnvironment.AppBaseDirectory;
+
+            SetOutputFolderAuto(Path.Combine(baseRoot, "YT8KBox_Output"));
             _isOutputFolderUserModified = false;
         }
 
@@ -841,7 +847,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 {
                     FileName = "explorer.exe",
                     Arguments = $"/select,\"{cleanVideo}\"",
-                    UseShellExecute = true
+                    UseShellExecute = false
                 });
                 return true;
             }

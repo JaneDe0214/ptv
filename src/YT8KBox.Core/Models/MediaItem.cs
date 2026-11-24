@@ -44,13 +44,17 @@ public sealed class MediaItem
     public bool HasVideoStream { get; set; } = true;
     public bool IsAnimatedImage { get; set; }
     public bool HasNonSquareSar { get; set; }
+    public bool IsInterlaced { get; set; }
+    public bool HasDisplayMatrixFlip { get; set; }
     public bool IsDurationKnown { get; set; } = true;
     public double? VideoStreamDurationSeconds { get; set; }
+    public double SourceFps { get; set; }
     public int SourceWidth { get; set; }
     public int SourceHeight { get; set; }
     public int RotationDegrees { get; set; }
     public double SourceDurationSeconds { get; set; }
     public bool HasAudioStream { get; set; }
+    public int AudioChannels { get; set; }
     public string SourceVideoCodec { get; set; } = string.Empty;
     public string ColorTransfer { get; set; } = string.Empty;
     public string ColorPrimaries { get; set; } = string.Empty;

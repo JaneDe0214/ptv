@@ -182,13 +182,17 @@ public sealed partial class MediaScannerService
                         SourceFileSizeBytes = item.SourceFileSizeBytes,
                         HasVideoStream = item.HasVideoStream,
                         HasNonSquareSar = item.HasNonSquareSar,
+                        IsInterlaced = item.IsInterlaced,
+                        HasDisplayMatrixFlip = item.HasDisplayMatrixFlip,
                         IsDurationKnown = true,
                         VideoStreamDurationSeconds = sliceDur,
+                        SourceFps = item.SourceFps,
                         SourceWidth = item.SourceWidth,
                         SourceHeight = item.SourceHeight,
                         RotationDegrees = item.RotationDegrees,
                         SourceDurationSeconds = sliceDur,
                         HasAudioStream = item.HasAudioStream,
+                        AudioChannels = item.AudioChannels,
                         SourceVideoCodec = item.SourceVideoCodec,
                         ColorTransfer = item.ColorTransfer,
                         ColorPrimaries = item.ColorPrimaries,
@@ -304,6 +308,8 @@ public sealed partial class MediaScannerService
                 var curDirInfo = new DirectoryInfo(extCurrentDir);
                 foreach (DirectoryInfo subDirInfo in curDirInfo.EnumerateDirectories())
                 {
+                  try
+                  {
                     string cleanSubPath = PortableEnvironment.StripExtendedPrefix(subDirInfo.FullName);
                     string normSub = PortableEnvironment.NormalizeDirectoryPath(cleanSubPath);
 
@@ -367,6 +373,11 @@ public sealed partial class MediaScannerService
                         continue;
 
                     pendingDirs.Push(normSub);
+                  }
+                  catch
+                  {
+                      // 單一異常/無權限子目錄不影響同層其他正常子目錄
+                  }
                 }
             }
             catch
@@ -379,6 +390,8 @@ public sealed partial class MediaScannerService
                 var curDirInfo = new DirectoryInfo(extCurrentDir);
                 foreach (FileInfo fi in curDirInfo.EnumerateFiles())
                 {
+                  try
+                  {
                     string ext = fi.Extension;
                     if (!SupportedPhotoExtensions.Contains(ext) && !SupportedVideoExtensions.Contains(ext))
                         continue;
@@ -396,6 +409,11 @@ public sealed partial class MediaScannerService
                     {
                         result.Add(fi);
                     }
+                  }
+                  catch
+                  {
+                      // 單一損毀或雲端脫機異常檔案不中斷同層其餘檔案列舉
+                  }
                 }
             }
             catch
@@ -734,7 +752,9 @@ public sealed partial class MediaScannerService
                 directories = ImageMetadataReader.ReadMetadata(fs);
             }
 
-            var subIfd = directories.OfType<ExifSubIfdDirectory>().FirstOrDefault();
+            var subIfd = directories.OfType<ExifSubIfdDirectory>()
+                .FirstOrDefault(d => d.ContainsTag(ExifDirectoryBase.TagDateTimeOriginal) || d.ContainsTag(ExifDirectoryBase.TagDateTimeDigitized))
+                ?? directories.OfType<ExifSubIfdDirectory>().FirstOrDefault();
             if (subIfd != null)
             {
                 if (subIfd.TryGetDateTime(ExifDirectoryBase.TagDateTimeOriginal, out DateTime dtOrig) && IsReasonableDate(dtOrig))
@@ -900,6 +920,7 @@ public sealed partial class MediaScannerService
     {
         DateTimeOffset? appleCreationDate = null;
         DateTime? creationUtc = null;
+        TimeSpan? creationExplicitOffset = null;
         bool isAndroidRecording = false;
         bool probeSucceeded = false;
         bool foundRealVideoStream = false;
@@ -961,6 +982,13 @@ public sealed partial class MediaScannerService
                                 IsReasonableDate(dto.UtcDateTime))
                             {
                                 creationUtc = dto.UtcDateTime;
+                                // 若相機於 creation_time 顯式寫入數字時區偏移（如 Sony/Canon/DJI 之 +08:00 / +0900，非單純 'Z'），保留該時區偏移供跨時區相簿對齊！
+                                string trimmedCt = ctStr.Trim();
+                                if (!trimmedCt.EndsWith('Z') && !trimmedCt.EndsWith('z') &&
+                                    (trimmedCt.Contains('+') || trimmedCt.LastIndexOf('-') >= 10))
+                                {
+                                    creationExplicitOffset = dto.Offset;
+                                }
                             }
                         }
                     }
@@ -999,6 +1027,27 @@ public sealed partial class MediaScannerService
                                         item.HasNonSquareSar = IsNonSquareSampleAspectRatio(sarProp.GetString());
                                     }
 
+                                    // 偵測原始影格率 (avg_frame_rate / r_frame_rate) 供轉碼管線智慧配置 fps 濾鏡順序（24p/30p 縮放與 HDR 色調映射後補幀提速 2~2.5 倍！）
+                                    double parsedFps = ParseRationalFps(GetJsonStringOrDefault(stream, "avg_frame_rate"));
+                                    if (parsedFps <= 0)
+                                    {
+                                        parsedFps = ParseRationalFps(GetJsonStringOrDefault(stream, "r_frame_rate"));
+                                    }
+                                    if (parsedFps > 0)
+                                    {
+                                        item.SourceFps = parsedFps;
+                                    }
+
+                                    // 偵測攝影機交錯掃描訊號 (1080i AVCHD .mts / DVD .vob) 供管線自動去交錯
+                                    string fieldOrder = GetJsonStringOrDefault(stream, "field_order");
+                                    if (fieldOrder.Equals("tt", StringComparison.OrdinalIgnoreCase) ||
+                                        fieldOrder.Equals("bb", StringComparison.OrdinalIgnoreCase) ||
+                                        fieldOrder.Equals("tb", StringComparison.OrdinalIgnoreCase) ||
+                                        fieldOrder.Equals("bt", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        item.IsInterlaced = true;
+                                    }
+
                                     if (stream.TryGetProperty("duration", out var sDur) &&
                                         sDur.ValueKind == JsonValueKind.String &&
                                         double.TryParse(sDur.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double vd) &&
@@ -1014,13 +1063,22 @@ public sealed partial class MediaScannerService
                                     {
                                         item.RotationDegrees = ((rot % 360) + 360) % 360;
                                     }
-                                    else if (stream.TryGetProperty("side_data_list", out var sdList) && sdList.ValueKind == JsonValueKind.Array)
+
+                                    if (stream.TryGetProperty("side_data_list", out var sdList) && sdList.ValueKind == JsonValueKind.Array)
                                     {
                                         foreach (var sd in sdList.EnumerateArray())
                                         {
-                                            if (sd.TryGetProperty("rotation", out var rEl) && rEl.TryGetDouble(out double rVal))
+                                            if (item.RotationDegrees == 0 &&
+                                                sd.TryGetProperty("rotation", out var rEl) &&
+                                                rEl.TryGetDouble(out double rVal))
                                             {
                                                 item.RotationDegrees = (((int)Math.Round(rVal) % 360) + 360) % 360;
+                                            }
+
+                                            string dmStr = GetJsonStringOrDefault(sd, "displaymatrix");
+                                            if (!string.IsNullOrWhiteSpace(dmStr) && IsDisplayMatrixFlipped(dmStr))
+                                            {
+                                                item.HasDisplayMatrixFlip = true;
                                             }
                                         }
                                     }
@@ -1037,6 +1095,7 @@ public sealed partial class MediaScannerService
                                     channels > 0)
                                 {
                                     item.HasAudioStream = true;
+                                    item.AudioChannels = channels;
                                 }
                             }
                         }
@@ -1135,7 +1194,7 @@ public sealed partial class MediaScannerService
             return (null, null);
         }
 
-        // 3. 僅有容器 creation_time (UTC)，無檔名時間（如相機 C0001.MP4 / DJI_0001.MP4）：
+        // 3. 僅有容器 creation_time (UTC / 含偏移)，無檔名時間（如相機 C0001.MP4 / DJI_0001.MP4）：
         if (creationUtc.HasValue)
         {
             DateTime effectiveUtc = creationUtc.Value;
@@ -1143,6 +1202,13 @@ public sealed partial class MediaScannerService
                 (isAndroidRecording || Math.Abs((fileInfo.LastWriteTimeUtc - creationUtc.Value).TotalSeconds) <= 15.0))
             {
                 effectiveUtc = creationUtc.Value.AddSeconds(-item.SourceDurationSeconds);
+            }
+
+            if (creationExplicitOffset.HasValue)
+            {
+                item.CaptureTime = DateTime.SpecifyKind(effectiveUtc + creationExplicitOffset.Value, DateTimeKind.Unspecified);
+                item.TimeSource = "QuickTime creation_time (TZ Preserved)";
+                return (creationExplicitOffset.Value, effectiveUtc);
             }
 
             item.CaptureTime = DateTime.SpecifyKind(effectiveUtc.ToLocalTime(), DateTimeKind.Unspecified);
@@ -1184,6 +1250,72 @@ public sealed partial class MediaScannerService
 
         snappedOffset = TimeSpan.FromMinutes(snappedQuarter);
         return true;
+    }
+
+    private static double ParseRationalFps(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text is "0/0" or "N/A")
+            return 0;
+
+        string[] parts = text.Split('/');
+        if (parts.Length == 2 &&
+            double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double num) &&
+            double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double den) &&
+            num > 0 && den > 0)
+        {
+            double fps = num / den;
+            return (double.IsFinite(fps) && fps >= 0.1 && fps <= 1000.0) ? fps : 0;
+        }
+
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double val) &&
+            double.IsFinite(val) && val >= 0.1 && val <= 1000.0)
+        {
+            return val;
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// 檢查 FFprobe Display Matrix (3x3 整數矩陣) 2x2 線性子矩陣行列式是否為負值（代表水平/垂直鏡像翻轉）
+    /// </summary>
+    private static bool IsDisplayMatrixFlipped(string displayMatrixText)
+    {
+        try
+        {
+            // FFprobe displaymatrix 格式：三行，每行 "00000000: <a0> <a1> <a2>"
+            var rows = displayMatrixText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            if (rows.Length < 2) return false;
+
+            long[]? r0 = ParseMatrixRowValues(rows[0]);
+            long[]? r1 = ParseMatrixRowValues(rows[1]);
+            if (r0 == null || r1 == null || r0.Length < 2 || r1.Length < 2)
+                return false;
+
+            // det = a00 * a11 - a01 * a10 < 0 代表有鏡像反射翻轉
+            double det = (double)r0[0] * r1[1] - (double)r0[1] * r1[0];
+            return det < 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static long[]? ParseMatrixRowValues(string line)
+    {
+        int colon = line.IndexOf(':');
+        string body = colon >= 0 ? line[(colon + 1)..] : line;
+        string[] tokens = body.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length < 2) return null;
+
+        var vals = new long[tokens.Length];
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            if (!long.TryParse(tokens[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out vals[i]))
+                return null;
+        }
+        return vals;
     }
 
     private static bool IsNonSquareSampleAspectRatio(string? sar)

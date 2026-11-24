@@ -53,8 +53,65 @@ public static class PortableEnvironment
     public static string WorkCacheDirectory => LazyWorkCacheDir.Value;
 
     public static string QueueStateFilePath => Path.Combine(DataDirectory, "queue_state.json");
+    public static string QueueStateBackupFilePath => Path.Combine(DataDirectory, "queue_state.json.bak");
     public static string AppSettingsFilePath => Path.Combine(DataDirectory, "app_settings.json");
     public static string HardwareCacheFilePath => Path.Combine(DataDirectory, "hardware_probe_cache.json");
+
+    /// <summary>
+    /// 解析高速暫存畫布工作目錄（用於即時刪除之 8K Raw YUV / BMP 暫存幀）：
+    /// 當輸出目錄位於外接隨身硬碟或網路磁碟，且本機系統暫存磁碟為固定磁碟並保有 >= 6 GB 可用空間時，
+    /// 優先使用本機高速 SSD 暫存以消除外接磁碟 I/O 瓶頸；否則安全回退至 jobSegmentDir。
+    /// </summary>
+    public static string ResolveFastScratchDirectory(string jobId, string fallbackJobSegmentDir)
+    {
+        try
+        {
+            string localTemp = Path.GetTempPath();
+            if (!string.IsNullOrWhiteSpace(localTemp))
+            {
+                string? tempRoot = Path.GetPathRoot(localTemp);
+                if (!string.IsNullOrEmpty(tempRoot))
+                {
+                    var tempDrive = new DriveInfo(tempRoot);
+                    if (tempDrive.DriveType == DriveType.Fixed && tempDrive.IsReady)
+                    {
+                        var tempSpace = GetVolumeSpaceInfo(localTemp);
+                        if (tempSpace.IsValid && tempSpace.AvailableFreeBytes >= 6L * 1024L * 1024L * 1024L)
+                        {
+                            string scratchDir = Path.Combine(localTemp, "YT8KBox_Scratch", jobId);
+                            if (TryEnsureWritableDirectory(scratchDir))
+                            {
+                                return scratchDir;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 回退至任務切片目錄
+        }
+
+        return fallbackJobSegmentDir;
+    }
+
+    public static void TryDeleteScratchDirectory(string jobId)
+    {
+        try
+        {
+            string scratchDir = Path.Combine(Path.GetTempPath(), "YT8KBox_Scratch", jobId);
+            string extScratch = ToExtendedSyntaxPath(scratchDir);
+            if (Directory.Exists(extScratch))
+            {
+                Directory.Delete(extScratch, recursive: true);
+            }
+        }
+        catch
+        {
+            // Ignore
+        }
+    }
 
     public static string FfmpegPath => LazyFfmpegPath.Value;
     public static string FfprobePath => LazyFfprobePath.Value;
@@ -366,9 +423,10 @@ public static class PortableEnvironment
     }
 
     /// <summary>
-    /// 原子化寫入文字檔（UTF-8 without BOM），使用短檔名暫存檔避免長檔名超過 NTFS 255 字元限制，並內建防毒鎖定重試機制
+    /// 原子化寫入文字檔（UTF-8 without BOM），使用短檔名暫存檔避免長檔名超過 NTFS 255 字元限制，並內建防毒鎖定重試機制；
+    /// 當 flushToDisk=true 時強制呼叫 Flush(flushToDisk: true) 落盤，防止突然斷電時 NTFS 延遲寫入造成設定或佇列檔案歸零！
     /// </summary>
-    public static void AtomicWriteAllText(string targetPath, string content)
+    public static void AtomicWriteAllText(string targetPath, string content, bool flushToDisk = false, string? backupTargetPath = null)
     {
         string extTarget = ToExtendedSyntaxPath(targetPath);
         string? dir = Path.GetDirectoryName(extTarget);
@@ -383,7 +441,28 @@ public static class PortableEnvironment
 
         try
         {
-            File.WriteAllText(tempPath, content, Utf8NoBom);
+            byte[] utf8Bytes = Utf8NoBom.GetBytes(content);
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536, FileOptions.None))
+            {
+                fs.Write(utf8Bytes, 0, utf8Bytes.Length);
+                if (flushToDisk)
+                {
+                    fs.Flush(flushToDisk: true);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(backupTargetPath) && File.Exists(extTarget))
+            {
+                try
+                {
+                    string extBackup = ToExtendedSyntaxPath(backupTargetPath);
+                    File.Copy(extTarget, extBackup, overwrite: true);
+                }
+                catch
+                {
+                    // 備份失敗不阻斷主檔案原子替換
+                }
+            }
 
             for (int attempt = 0; ; attempt++)
             {
@@ -635,8 +714,8 @@ public static class PortableEnvironment
                     freeBytes = availToCaller > long.MaxValue ? long.MaxValue : (long)availToCaller;
                 }
 
-                // 2. 透過 GetVolumePathNameW + GetVolumeInformationW 取得真實掛載點之檔案系統格式與 VolumeSerialNumber
-                var volPathSb = new StringBuilder(512);
+                // 2. 透過 GetVolumePathNameW + GetVolumeInformationW 取得真實掛載點之檔案系統格式與 VolumeSerialNumber（動態緩衝區支援 >512 字元超長路徑）
+                var volPathSb = new StringBuilder(Math.Max(512, extDirWithSlash.Length + 32));
                 string volumeRootForInfo = extDirWithSlash;
                 if (GetVolumePathNameW(extDirWithSlash, volPathSb, (uint)volPathSb.Capacity) && volPathSb.Length > 0)
                 {

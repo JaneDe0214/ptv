@@ -90,6 +90,12 @@ public sealed class PartSplitterAndChapterService
         }
 
         long effectiveMaxBytes = Math.Clamp(job.MaxPartSizeBytes, 1024L * 1024L, BoxJob.SafeHardMaxPartBytes);
+        var initialOutVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
+        if (initialOutVol.IsValid && initialOutVol.IsFat32)
+        {
+            // FAT32 檔案系統單檔硬上限為 4 GiB - 1 Byte，強制夾限至 3.8 GiB 安全切分，杜絕封裝中途因 File too large 失敗！
+            effectiveMaxBytes = Math.Min(effectiveMaxBytes, 3900L * 1024L * 1024L);
+        }
         double effectiveMaxDuration = Math.Clamp(job.MaxPartDurationSeconds, 2.0, BoxJob.SafeHardMaxPartSeconds);
 
         CleanupTransientMergeArtifacts(jobSegmentDir, job.OutputFolderPath, job.JobId);

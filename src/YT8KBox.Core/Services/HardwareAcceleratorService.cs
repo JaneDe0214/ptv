@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Management;
 using System.Text.Json;
 using YT8KBox.Core.Models;
@@ -9,6 +10,8 @@ public sealed class HardwareSystemSummary
 {
     public string CpuName { get; set; } = string.Empty;
     public int LogicalCoreCount { get; set; } = Environment.ProcessorCount;
+    public long TotalMemoryBytes { get; set; }
+    public int? PrimaryHardwareAdapterIndex { get; set; }
     public List<string> GpuNames { get; set; } = [];
     public List<HardwareEncoderInfo> AvailableEncoders { get; set; } = [];
     public DateTime ProbedAt { get; set; } = DateTime.Now;
@@ -16,8 +19,11 @@ public sealed class HardwareSystemSummary
 
 /// <summary>
 /// 全廠牌 GPU 晶片硬體加速探測與調度服務：
-/// 優先支援 Intel（特別針對 Core Ultra 255H Arc GPU 與 i7-14700K UHD 770 深度最佳化）、
-/// NVIDIA NVENC (High Tier)、AMD AMF (High Tier)、Windows MediaFoundation，若均不支援則自動回退至多核心 CPU 軟體編碼。
+/// 1. 優先透過原生 DXGI 1.1 與系統登錄檔於 1~3ms 內探測 CPU、多張 GPU 真實 Adapter Index、64-bit VRAM 與驅動版本（免除 WMI 卡頓與失效風險）。
+/// 2. 支援多 GPU 精準綁定（Intel 255H Arc / 14700K UHD 770 與 NVIDIA/AMD 獨顯共存、自動略過虛擬顯示介面卡）。
+/// 3. Intel QSV 優先探測 VDENC (-low_power 1)，舊代 Intel (6~10 代) 自動回退 VME (-low_power 0)；
+///    NVIDIA 支援 HEVC High Tier 與 AV1 8K High Tier (-tier 1)；AMD 支援 AMF 高速與舊卡回退；
+///    Windows 11 內建跨廠牌 10-bit DirectX 12 (hevc_d3d12va) 與 MediaFoundation (hevc_mf) 通用備援；無 GPU 時自動 CPU 多核心保底。
 /// </summary>
 public sealed class HardwareAcceleratorService
 {
@@ -48,7 +54,10 @@ public sealed class HardwareAcceleratorService
         new("amd_hevc_amf", "hevc_amf", "AMD AMF HEVC 硬體加速", GpuVendor.Amd, VideoCodecFamily.Hevc, 970, 2, false),
         new("amd_av1_amf",  "av1_amf",  "AMD AMF AV1 硬體加速",  GpuVendor.Amd, VideoCodecFamily.Av1,  965, 2, false),
 
-        // Windows MediaFoundation 跨廠牌通用硬體編碼 (含 Qualcomm Adreno 等，僅 8-bit)
+        // DirectX 12 跨廠牌 10-bit 通用硬體編碼（Windows 11 Intel / NVIDIA / AMD / Qualcomm Adreno）
+        new("ms_hevc_d3d12va", "hevc_d3d12va", "DirectX 12 HEVC 10-bit 通用硬體加速", GpuVendor.MicrosoftDirectX, VideoCodecFamily.Hevc, 920, 2, false),
+
+        // Windows MediaFoundation 跨廠牌通用硬體編碼 (含舊版驅動與 ARM64，僅 8-bit)
         new("ms_hevc_mf", "hevc_mf", "Windows MediaFoundation HEVC 硬體加速", GpuVendor.MicrosoftDirectX, VideoCodecFamily.Hevc, 880, 1, false),
 
         // CPU 多核心軟體編碼保底 (保證任何電腦皆可運作)
@@ -64,11 +73,33 @@ public sealed class HardwareAcceleratorService
             if (!forceReprobe && _cachedSummary != null)
                 return _cachedSummary;
 
-            string cpuName = QueryWmiFirstString("SELECT Name FROM Win32_Processor", "Name") ?? "Windows x64 Processor";
-            List<string> gpuNames = QueryWmiStrings("SELECT Name FROM Win32_VideoController", "Name");
-            List<string> driverVersions = QueryWmiStrings("SELECT DriverVersion FROM Win32_VideoController", "DriverVersion");
+            long totalMemBytes = DxgiGpuInspector.GetTotalPhysicalMemoryBytes();
+            string cpuName = DxgiGpuInspector.ReadCpuNameFast();
+            List<DxgiGpuAdapterInfo> allDxgiAdapters = DxgiGpuInspector.EnumerateHardwareAdapters();
+            List<DxgiGpuAdapterInfo> hwAdapters = allDxgiAdapters.Where(a => !a.IsSoftware).ToList();
+            List<string> driverVersions = DxgiGpuInspector.ReadDisplayDriverVersionsFast();
+
+            List<string> gpuNames;
+            if (hwAdapters.Count > 0)
+            {
+                gpuNames = hwAdapters.Select(a => a.Description).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            }
+            else
+            {
+                // 僅在 DXGI 未能列舉時回退單次 WMI 備援
+                gpuNames = QueryWmiStrings("SELECT Name FROM Win32_VideoController", "Name")
+                    .Where(n => !n.Contains("Basic Render", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (driverVersions.Count == 0)
+                {
+                    driverVersions = QueryWmiStrings("SELECT DriverVersion FROM Win32_VideoController", "DriverVersion");
+                }
+            }
+
             if (gpuNames.Count == 0)
                 gpuNames.Add("Standard Display Adapter");
+
+            int? primaryHwAdapterIndex = hwAdapters.Count > 0 ? hwAdapters[0].AdapterIndex : null;
 
             long ffmpegTicks = 0;
             long ffmpegLen = 0;
@@ -83,9 +114,10 @@ public sealed class HardwareAcceleratorService
             }
             catch { }
 
-            // 指紋納入驅動版本與 FFmpeg 檔案時間戳/大小：升級驅動或更換 FFmpeg 時自動重測硬體能力
+            string adapterTopology = string.Join(",", hwAdapters.Select(a => $"{a.AdapterIndex}:{a.VendorId:X4}:{a.DeviceId:X4}:{a.DedicatedVideoMemoryBytes}"));
+            // 指紋納入硬體拓撲、驅動版本、記憶體量與 FFmpeg 檔案時間戳/大小：任何變動皆自動重測
             string hwFingerprint =
-                $"v4_hightier|{cpuName}|{string.Join(",", gpuNames)}|{string.Join(",", driverVersions)}|{PortableEnvironment.FfmpegPath}:{ffmpegLen}:{ffmpegTicks}";
+                $"v5_dxgi_d3d12|{cpuName}|{totalMemBytes}|{adapterTopology}|{string.Join(",", gpuNames)}|{string.Join(",", driverVersions)}|{PortableEnvironment.FfmpegPath}:{ffmpegLen}:{ffmpegTicks}";
 
             if (!forceReprobe && File.Exists(PortableEnvironment.HardwareCacheFilePath))
             {
@@ -107,12 +139,24 @@ public sealed class HardwareAcceleratorService
                 }
             }
 
-            // 依序探測硬體編碼器，避免 7 路 8K D3D11/QSV 同時搶佔共享視訊記憶體池造成假性失敗！
+            bool hasDxgiVendorInfo = hwAdapters.Count > 0;
+            bool hasIntelGpu = !hasDxgiVendorInfo || hwAdapters.Any(a => a.Vendor == GpuVendor.Intel);
+            bool hasNvidiaGpu = !hasDxgiVendorInfo || hwAdapters.Any(a => a.Vendor == GpuVendor.Nvidia);
+            bool hasAmdGpu = !hasDxgiVendorInfo || hwAdapters.Any(a => a.Vendor == GpuVendor.Amd);
+
+            // 依序探測實際存在廠牌的硬體編碼器，避免無效跨廠牌探測與多路 8K 同時搶佔共享視訊記憶體池！
             var available = new List<HardwareEncoderInfo>(AllCandidates.Length);
             foreach (CandidateDef candidate in AllCandidates)
             {
                 ct.ThrowIfCancellationRequested();
-                HardwareEncoderInfo? info = await ProbeCandidateAsync(candidate, gpuNames, cpuName, ct).ConfigureAwait(false);
+
+                if (candidate.Vendor == GpuVendor.Intel && !hasIntelGpu) continue;
+                if (candidate.Vendor == GpuVendor.Nvidia && !hasNvidiaGpu) continue;
+                if (candidate.Vendor == GpuVendor.Amd && !hasAmdGpu) continue;
+
+                DxgiGpuAdapterInfo? matchedAdapter = FindBestAdapterForVendor(candidate.Vendor, hwAdapters);
+                HardwareEncoderInfo? info = await ProbeCandidateAsync(
+                    candidate, matchedAdapter, gpuNames, cpuName, totalMemBytes, ct).ConfigureAwait(false);
                 if (info != null)
                 {
                     available.Add(info);
@@ -124,13 +168,15 @@ public sealed class HardwareAcceleratorService
             // 萬一極端環境下連測試都失敗，保底塞入 libx265
             if (available.Count == 0)
             {
-                available.Add(CreateEmergencyCpuFallback(cpuName, VideoCodecFamily.Hevc));
+                available.Add(CreateEmergencyCpuFallback(cpuName, VideoCodecFamily.Hevc, totalMemBytes));
             }
 
             _cachedSummary = new HardwareSystemSummary
             {
                 CpuName = cpuName,
                 LogicalCoreCount = Environment.ProcessorCount,
+                TotalMemoryBytes = totalMemBytes,
+                PrimaryHardwareAdapterIndex = primaryHwAdapterIndex,
                 GpuNames = gpuNames,
                 AvailableEncoders = available,
                 ProbedAt = DateTime.Now
@@ -199,7 +245,6 @@ public sealed class HardwareAcceleratorService
         var candidates = resPool.ToList();
         if (candidates.Count == 0)
         {
-            // 自動回退至同編碼家族、支援任意解析度的 CPU 軟體編碼器
             var swFallback = familyFilteredList
                 .Where(e => !e.IsHardwareAccelerated)
                 .OrderByDescending(e => e.PriorityScore)
@@ -211,7 +256,7 @@ public sealed class HardwareAcceleratorService
             VideoCodecFamily fallbackFamily = (!isMovContainer && requiredCodecFamily == VideoCodecFamily.Av1)
                 ? VideoCodecFamily.Av1
                 : VideoCodecFamily.Hevc;
-            return CreateEmergencyCpuFallback(summary.CpuName, fallbackFamily);
+            return CreateEmergencyCpuFallback(summary.CpuName, fallbackFamily, summary.TotalMemoryBytes > 0 ? summary.TotalMemoryBytes : DxgiGpuInspector.GetTotalPhysicalMemoryBytes());
         }
 
         if (!string.IsNullOrWhiteSpace(preferredEncoderId) &&
@@ -227,9 +272,10 @@ public sealed class HardwareAcceleratorService
         return candidates[0];
     }
 
-    private static HardwareEncoderInfo CreateEmergencyCpuFallback(string cpuName, VideoCodecFamily family)
+    private static HardwareEncoderInfo CreateEmergencyCpuFallback(string cpuName, VideoCodecFamily family, long totalMemBytes)
     {
         bool isAv1 = family == VideoCodecFamily.Av1;
+        bool enoughRamFor2 = totalMemBytes >= 14L * 1024L * 1024L * 1024L;
         return new HardwareEncoderInfo
         {
             Id = isAv1 ? "cpu_libsvtav1" : "cpu_libx265",
@@ -242,28 +288,47 @@ public sealed class HardwareAcceleratorService
             Supports10Bit = true,
             Supports8K10Bit = true,
             Supports4K10Bit = true,
-            RecommendedParallelWorkers = Environment.ProcessorCount >= 16 ? 2 : 1,
+            RecommendedParallelWorkers = (Environment.ProcessorCount >= 16 && enoughRamFor2) ? 2 : 1,
             PriorityScore = 100
         };
     }
 
+    private static DxgiGpuAdapterInfo? FindBestAdapterForVendor(GpuVendor vendor, List<DxgiGpuAdapterInfo> hwAdapters)
+    {
+        if (hwAdapters.Count == 0)
+            return null;
+
+        if (vendor == GpuVendor.MicrosoftDirectX)
+        {
+            return hwAdapters.OrderByDescending(a => a.DedicatedVideoMemoryBytes).FirstOrDefault();
+        }
+
+        return hwAdapters
+            .Where(a => a.Vendor == vendor)
+            .OrderByDescending(a => a.DedicatedVideoMemoryBytes)
+            .FirstOrDefault();
+    }
+
     private static async Task<HardwareEncoderInfo?> ProbeCandidateAsync(
         CandidateDef def,
+        DxgiGpuAdapterInfo? adapter,
         List<string> gpuNames,
         string cpuName,
+        long totalMemBytes,
         CancellationToken ct)
     {
         if (!File.Exists(PortableEnvironment.FfmpegPath))
             return null;
 
-        // CPU 軟體編碼器只需極小畫面確認 FFmpeg 內建該編碼器；16 執行緒以上多核心 CPU 自動開啟 2 路並行切片加速！
+        // CPU 軟體編碼器只需極小畫面確認 FFmpeg 內建該編碼器；16 執行緒且 >= 14GB RAM 以上自動開啟 2 路並行切片加速！
         if (def.Vendor == GpuVendor.CpuSoftware)
         {
-            var swCheck = await RunMiniEncodeProbeAsync(def, 320, 180, use10Bit: true, ct).ConfigureAwait(false);
+            var swCheck = await RunMiniEncodeProbeAsync(def, 320, 180, use10Bit: true, adapterIndex: null, useLowPower: true, useHighTier: true, ct).ConfigureAwait(false);
             if (!swCheck.Success)
                 return null;
 
-            int cpuWorkers = Environment.ProcessorCount >= 16 ? 2 : 1;
+            bool enoughRamFor2 = totalMemBytes >= 14L * 1024L * 1024L * 1024L;
+            int cpuWorkers = (Environment.ProcessorCount >= 16 && enoughRamFor2) ? 2 : 1;
             return new HardwareEncoderInfo
             {
                 Id = def.Id,
@@ -285,6 +350,9 @@ public sealed class HardwareAcceleratorService
 
         // hevc_mf 在 Windows MediaFoundation 下僅支援 8-bit nv12，避免無謂 10-bit 探測
         bool canTry10Bit = def.EncoderName != "hevc_mf";
+        int? adapterIndex = adapter?.AdapterIndex;
+        bool useLowPower = true;
+        bool supportsHighTier = true;
 
         bool supports8K = false;
         bool supports8K10Bit = false;
@@ -292,65 +360,125 @@ public sealed class HardwareAcceleratorService
         bool supports4K10Bit = false;
         double elapsedMs = 0;
 
-        if (canTry10Bit)
+        async Task RunResolutionSweepAsync(bool tryLowPower, bool tryHighTier)
         {
-            var probe8k10 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: true, ct).ConfigureAwait(false);
-            if (probe8k10.Success)
+            if (canTry10Bit)
             {
-                supports8K = true;
-                supports8K10Bit = true;
-                supports4K = true;
-                supports4K10Bit = true;
-                elapsedMs = probe8k10.ElapsedMs;
+                var probe8k10 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: true, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                if (probe8k10.Success)
+                {
+                    supports8K = true;
+                    supports8K10Bit = true;
+                    supports4K = true;
+                    supports4K10Bit = true;
+                    elapsedMs = probe8k10.ElapsedMs;
+                }
+            }
+
+            if (!supports8K)
+            {
+                var probe8k8 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: false, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                if (probe8k8.Success)
+                {
+                    supports8K = true;
+                    supports4K = true;
+                    elapsedMs = probe8k8.ElapsedMs;
+                }
+            }
+
+            if (!supports4K10Bit && canTry10Bit)
+            {
+                var probe4k10 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: true, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                if (probe4k10.Success)
+                {
+                    supports4K = true;
+                    supports4K10Bit = true;
+                    if (elapsedMs <= 0) elapsedMs = probe4k10.ElapsedMs;
+                }
+            }
+
+            if (!supports8K && !supports4K)
+            {
+                var probe4k8 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: false, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                if (probe4k8.Success)
+                {
+                    supports4K = true;
+                    elapsedMs = probe4k8.ElapsedMs;
+                }
             }
         }
 
-        if (!supports8K)
+        // 第一輪：最高效能預設（Intel VDENC low_power=1、NVIDIA/AMD High Tier）
+        await RunResolutionSweepAsync(tryLowPower: true, tryHighTier: true).ConfigureAwait(false);
+
+        // 舊世代 Intel（如 6~10 代 Core UHD 620/630）可能未啟用 VDENC HuC，自動回退 VME (-low_power 0) 仍享硬體加速！
+        if (!supports8K && !supports4K && def.Vendor == GpuVendor.Intel)
         {
-            var probe8k8 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: false, ct).ConfigureAwait(false);
-            if (probe8k8.Success)
+            await RunResolutionSweepAsync(tryLowPower: false, tryHighTier: true).ConfigureAwait(false);
+            if (supports8K || supports4K)
             {
-                supports8K = true;
-                supports4K = true;
-                elapsedMs = probe8k8.ElapsedMs;
+                useLowPower = false;
             }
         }
 
-        // 若 8K 10-bit 未通過（例如僅支援 8K 8-bit 或最高 4K），單獨驗證 4K 10-bit / 8-bit 能力！
-        if (!supports4K10Bit && canTry10Bit)
+        // 舊世代 AMD（Polaris/Vega 等 VCN 1.0）若不支援 HEVC High Tier，自動回退 Main Tier 探測 4K！
+        if (!supports8K && !supports4K && def.Vendor == GpuVendor.Amd && def.Family == VideoCodecFamily.Hevc)
         {
-            var probe4k10 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: true, ct).ConfigureAwait(false);
-            if (probe4k10.Success)
+            await RunResolutionSweepAsync(tryLowPower: true, tryHighTier: false).ConfigureAwait(false);
+            if (supports8K || supports4K)
             {
-                supports4K = true;
-                supports4K10Bit = true;
-                if (elapsedMs <= 0) elapsedMs = probe4k10.ElapsedMs;
+                supportsHighTier = false;
             }
         }
 
         if (!supports8K && !supports4K)
-        {
-            var probe4k8 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: false, ct).ConfigureAwait(false);
-            if (!probe4k8.Success)
-                return null;
+            return null;
 
-            supports4K = true;
-            elapsedMs = probe4k8.ElapsedMs;
+        string matchedGpu = adapter?.Description ?? MatchGpuDeviceName(def.Vendor, gpuNames);
+        long dedicatedVram = adapter?.DedicatedVideoMemoryBytes ?? 0;
+
+        // 依據實際物理記憶體與獨顯 VRAM 動態核定最佳安全並行數（杜絕 8GB 筆電或 4GB 顯卡 8K 雙路 OOM！）
+        int recommendedWorkers = def.Parallelism;
+        if (totalMemBytes < 10L * 1024L * 1024L * 1024L)
+        {
+            recommendedWorkers = 1;
+        }
+        else if (def.Vendor is GpuVendor.Nvidia or GpuVendor.Amd &&
+                 dedicatedVram > 0 &&
+                 dedicatedVram < 6L * 1024L * 1024L * 1024L)
+        {
+            recommendedWorkers = 1;
+        }
+        else if (def.Vendor == GpuVendor.Intel && !useLowPower)
+        {
+            recommendedWorkers = 1;
         }
 
-        string matchedGpu = MatchGpuDeviceName(def.Vendor, gpuNames);
-
-        // 針對使用者優先指定的兩大平台：Intel Core Ultra 255H 與 i7-14700K 給予智慧優先權微調
+        // 針對 Intel Core Ultra 255H、i7-14700K、Arc 與現代雙引擎硬體給予智慧優先權微調
         int priority = def.BasePriority;
-        if (def.Vendor == GpuVendor.Intel &&
-            (cpuName.Contains("255H", StringComparison.OrdinalIgnoreCase) ||
-             cpuName.Contains("14700K", StringComparison.OrdinalIgnoreCase) ||
-             matchedGpu.Contains("Arc", StringComparison.OrdinalIgnoreCase) ||
-             matchedGpu.Contains("UHD Graphics 770", StringComparison.OrdinalIgnoreCase)))
+        if (def.Vendor == GpuVendor.Intel)
         {
-            priority += 25;
+            if (useLowPower &&
+                (cpuName.Contains("255H", StringComparison.OrdinalIgnoreCase) ||
+                 cpuName.Contains("14700K", StringComparison.OrdinalIgnoreCase) ||
+                 matchedGpu.Contains("Arc", StringComparison.OrdinalIgnoreCase) ||
+                 matchedGpu.Contains("UHD Graphics 770", StringComparison.OrdinalIgnoreCase)))
+            {
+                priority += 25;
+            }
+            else if (!useLowPower)
+            {
+                // VME 舊代模式稍微低於獨立新世代顯卡，但仍遠高於 CPU 軟編
+                priority -= 40;
+            }
+        }
+        else if (def.Vendor == GpuVendor.Nvidia && dedicatedVram >= 8L * 1024L * 1024L * 1024L && supports8K10Bit)
+        {
+            // 高階 8GB+ VRAM NVIDIA 獨顯（RTX 30/40/50）若與普通內顯並存，略微提高優先權（仍低於 14700K/255H 專屬雙引擎加成）
+            priority += 10;
         }
 
+        string modeTag = (def.Vendor == GpuVendor.Intel && !useLowPower) ? " [VME相容]" : string.Empty;
         string capSuffix = supports8K
             ? (supports8K10Bit ? " (支援 8K 10-bit)" : " (支援 8K 8-bit)")
             : (supports4K10Bit ? " (最高 4K 10-bit)" : " (最高 4K 8-bit)");
@@ -359,7 +487,7 @@ public sealed class HardwareAcceleratorService
         {
             Id = def.Id,
             FfmpegEncoderName = def.EncoderName,
-            DisplayName = $"{def.Label} [{matchedGpu}]{capSuffix}",
+            DisplayName = $"{def.Label}{modeTag} [{matchedGpu}]{capSuffix}",
             HardwareDeviceName = matchedGpu,
             Vendor = def.Vendor,
             CodecFamily = def.Family,
@@ -367,8 +495,12 @@ public sealed class HardwareAcceleratorService
             Supports10Bit = supports8K10Bit || supports4K10Bit,
             Supports8K10Bit = supports8K10Bit,
             Supports4K10Bit = supports4K10Bit,
-            SupportsZeroCopyFilter = def.SupportsZeroCopy,
-            RecommendedParallelWorkers = def.Parallelism,
+            SupportsZeroCopyFilter = def.SupportsZeroCopy && useLowPower,
+            PreferredAdapterIndex = adapterIndex,
+            UseLowPower = useLowPower,
+            SupportsHighTier = supportsHighTier,
+            DedicatedVramBytes = dedicatedVram,
+            RecommendedParallelWorkers = recommendedWorkers,
             PriorityScore = priority,
             ProbeElapsedMs = elapsedMs
         };
@@ -379,23 +511,61 @@ public sealed class HardwareAcceleratorService
         int width,
         int height,
         bool use10Bit,
+        int? adapterIndex,
+        bool useLowPower,
+        bool useHighTier,
         CancellationToken ct)
     {
         string pixFmt = use10Bit ? "p010le" : "nv12";
         if (def.Vendor == GpuVendor.CpuSoftware)
             pixFmt = use10Bit ? "yuv420p10le" : "yuv420p";
 
-        // 關鍵：加上 -vf format={pixFmt} 與 -noauto_conversion_filters，防止不支援 10-bit 的編碼器靜默降轉 nv12 產生假陽性！
+        bool isD3d12 = def.EncoderName == "hevc_d3d12va";
         var args = new List<string>
         {
             "-hide_banner",
-            "-loglevel", "error",
-            "-noauto_conversion_filters",
-            "-f", "lavfi",
-            "-i", $"color=c=black:s={width}x{height}:r=60:d=0.05,format={pixFmt}",
-            "-frames:v", "2",
-            "-c:v", def.EncoderName
+            "-loglevel", "error"
         };
+
+        if (!isD3d12)
+        {
+            // 關鍵：加上 -noauto_conversion_filters，防止不支援 10-bit 的編碼器靜默降轉 nv12 產生假陽性！
+            args.Add("-noauto_conversion_filters");
+        }
+
+        // 多 GPU 精準綁定：當目標 Intel 顯示卡不在 Adapter 0（例如桌機獨顯為主螢幕）或啟用 D3D12VA 時顯式初始化對應裝置！
+        if (def.Vendor == GpuVendor.Intel && adapterIndex.HasValue && adapterIndex.Value > 0)
+        {
+            string idxStr = adapterIndex.Value.ToString(CultureInfo.InvariantCulture);
+            args.AddRange(["-init_hw_device", $"d3d11va=d3d:{idxStr}", "-init_hw_device", "qsv=hw@d3d", "-filter_hw_device", "hw"]);
+        }
+        else if (isD3d12)
+        {
+            string d12Dev = adapterIndex.HasValue
+                ? $"d3d12va=d3d12:{adapterIndex.Value.ToString(CultureInfo.InvariantCulture)}"
+                : "d3d12va=d3d12";
+            args.AddRange(["-init_hw_device", d12Dev, "-filter_hw_device", "d3d12"]);
+        }
+
+        if (isD3d12)
+        {
+            args.AddRange([
+                "-f", "lavfi",
+                "-i", $"color=c=black:s={width}x{height}:r=60:d=0.05",
+                "-vf", $"format={pixFmt},setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload",
+                "-frames:v", "2",
+                "-c:v", def.EncoderName
+            ]);
+        }
+        else
+        {
+            args.AddRange([
+                "-f", "lavfi",
+                "-i", $"color=c=black:s={width}x{height}:r=60:d=0.05,format={pixFmt}",
+                "-frames:v", "2",
+                "-c:v", def.EncoderName
+            ]);
+        }
 
         string probeTargetBr = width >= 7680 ? "240M" : "85M";
         string probeMaxBr = width >= 7680 ? "280M" : "120M";
@@ -403,7 +573,7 @@ public sealed class HardwareAcceleratorService
 
         if (def.Vendor == GpuVendor.Intel)
         {
-            args.AddRange(["-low_power", "1", "-preset", "veryfast", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"]);
+            args.AddRange(["-low_power", useLowPower ? "1" : "0", "-preset", "veryfast", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"]);
             if (def.Family == VideoCodecFamily.Hevc)
             {
                 args.AddRange(["-profile:v", use10Bit ? "main10" : "main"]);
@@ -418,17 +588,36 @@ public sealed class HardwareAcceleratorService
             args.AddRange(["-preset", "p2", "-tune", "hq", "-rc", "vbr", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"]);
             if (def.Family == VideoCodecFamily.Hevc)
             {
-                // 明確指定 -tier high：突破 HEVC Main Tier 240M/120M/40M 限制！
                 args.AddRange(["-tier", "high", "-profile:v", use10Bit ? "main10" : "main"]);
+                if (width >= 7680)
+                {
+                    args.AddRange(["-level:v", "6.2"]);
+                }
+            }
+            else if (def.Family == VideoCodecFamily.Av1 && width >= 7680)
+            {
+                // 關鍵修正：AV1 Main Tier (0) 最高僅支援 160Mbps；8K 240~280Mbps 必須指定 High Tier (1)！
+                args.AddRange(["-tier", "1"]);
             }
         }
         else if (def.Vendor == GpuVendor.Amd)
         {
-            args.AddRange(["-usage", "transcoding", "-rc", "vbr_peak", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bitdepth", use10Bit ? "10" : "8"]);
+            args.AddRange(["-usage", "transcoding", "-quality", "speed", "-rc", "vbr_peak", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bitdepth", use10Bit ? "10" : "8"]);
             if (def.Family == VideoCodecFamily.Hevc)
             {
-                // 明確指定 -profile_tier high 與帶限定符的 -profile:v！
-                args.AddRange(["-profile_tier", "high", "-profile:v", use10Bit ? "main10" : "main"]);
+                args.AddRange(["-profile_tier", useHighTier ? "high" : "main", "-profile:v", use10Bit ? "main10" : "main"]);
+                if (width >= 7680)
+                {
+                    args.AddRange(["-level:v", "6.2"]);
+                }
+            }
+        }
+        else if (isD3d12)
+        {
+            args.AddRange(["-rc_mode", "VBR", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-profile:v", use10Bit ? "main10" : "main", "-tier", "high"]);
+            if (width >= 7680)
+            {
+                args.AddRange(["-level:v", "6.2"]);
             }
         }
         else if (def.Vendor == GpuVendor.MicrosoftDirectX && def.EncoderName == "hevc_mf")
@@ -437,7 +626,7 @@ public sealed class HardwareAcceleratorService
         }
         else if (def.Vendor == GpuVendor.CpuSoftware && def.EncoderName == "libx265")
         {
-            args.AddRange(["-preset", "superfast"]);
+            args.AddRange(["-preset", "superfast", "-x265-params", "log-level=error"]);
         }
         else if (def.Vendor == GpuVendor.CpuSoftware && def.EncoderName == "libsvtav1")
         {
@@ -479,9 +668,6 @@ public sealed class HardwareAcceleratorService
 
         return gpuNames.FirstOrDefault() ?? "GPU Hardware";
     }
-
-    private static string? QueryWmiFirstString(string query, string propertyName) =>
-        QueryWmiStrings(query, propertyName).FirstOrDefault();
 
     private static List<string> QueryWmiStrings(string query, string propertyName)
     {

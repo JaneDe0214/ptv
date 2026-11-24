@@ -16,12 +16,34 @@ public static class ProcessRunner
 {
     private static readonly IntPtr ChildJobHandle = CreateKillOnCloseJobObject();
 
-    public static async Task<ProcessRunResult> RunAsync(
+    public static Task<ProcessRunResult> RunAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken = default,
         int? timeoutMs = null,
-        ProcessPriorityClass priority = ProcessPriorityClass.Normal)
+        ProcessPriorityClass priority = ProcessPriorityClass.Normal) =>
+        RunCoreAsync(fileName, arguments, writeStdInAsync: null, cancellationToken, timeoutMs, priority);
+
+    /// <summary>
+    /// 支援非同步二進位串流寫入 StandardInput（例如直傳 Raw P010LE/NV12 幀至熱啟動 GPU 編碼管線）：
+    /// 同步排空 Stdout/Stderr 防止 Pipe 死鎖，且於子程序提早異常退出時安全結束寫入並回傳完整錯誤日誌。
+    /// </summary>
+    public static Task<ProcessRunResult> RunWithStdInAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        Func<Stream, CancellationToken, Task> writeStdInAsync,
+        CancellationToken cancellationToken = default,
+        int? timeoutMs = null,
+        ProcessPriorityClass priority = ProcessPriorityClass.Normal) =>
+        RunCoreAsync(fileName, arguments, writeStdInAsync, cancellationToken, timeoutMs, priority);
+
+    private static async Task<ProcessRunResult> RunCoreAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        Func<Stream, CancellationToken, Task>? writeStdInAsync,
+        CancellationToken cancellationToken,
+        int? timeoutMs,
+        ProcessPriorityClass priority)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -30,6 +52,7 @@ public static class ProcessRunner
             FileName = fileName,
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = writeStdInAsync != null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -94,12 +117,42 @@ public static class ProcessRunner
 
         using var timeoutCts = timeoutMs.HasValue
             ? new CancellationTokenSource(timeoutMs.Value)
-            : new CancellationTokenSource();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+            : null;
+        using var linkedCts = timeoutCts != null
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token)
+            : null;
+        CancellationToken effectiveCt = linkedCts?.Token ?? cancellationToken;
 
         try
         {
-            await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
+            if (writeStdInAsync != null)
+            {
+                Task waitExitTask = process.WaitForExitAsync(effectiveCt);
+                try
+                {
+                    await writeStdInAsync(process.StandardInput.BaseStream, effectiveCt).ConfigureAwait(false);
+                    await process.StandardInput.BaseStream.FlushAsync(effectiveCt).ConfigureAwait(false);
+                }
+                catch (IOException)
+                {
+                    // 子程序若提早結束會關閉 Pipe，安全忽略並等待取得完整 stderr 與 ExitCode
+                }
+                catch (ObjectDisposedException)
+                {
+                    // 同上
+                }
+                finally
+                {
+                    try { process.StandardInput.Close(); } catch { }
+                }
+
+                await waitExitTask.ConfigureAwait(false);
+            }
+            else
+            {
+                await process.WaitForExitAsync(effectiveCt).ConfigureAwait(false);
+            }
+
             // WaitForExitAsync 返回後呼叫有界 WaitForExit(2000)，確保非同步管線緩衝區讀取完畢且不因防毒殘留 Handle 無限卡死
             process.WaitForExit(2000);
         }

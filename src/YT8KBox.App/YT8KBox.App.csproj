@@ -16,6 +16,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <SatelliteResourceLanguages>zh-Hant;en</SatelliteResourceLanguages>
     <TieredPGO>true</TieredPGO>
+    <PublishReadyToRun>true</PublishReadyToRun>
     <OptimizationPreference>Speed</OptimizationPreference>
     <Version>1.1.0</Version>
     <FileVersion>1.1.0.0</FileVersion>

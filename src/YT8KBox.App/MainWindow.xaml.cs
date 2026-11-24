@@ -57,12 +57,26 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        await _vm.InitializeAsync(_launchedFromAutoResume);
+        try
+        {
+            await _vm.InitializeAsync(_launchedFromAutoResume);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"初始化系統環境時發生異常：{ex.Message}", "啟動提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void BtnReprobeHardware_Click(object sender, RoutedEventArgs e)
     {
-        await _vm.RefreshHardwareCapabilitiesAsync(forceReprobe: true);
+        try
+        {
+            await _vm.RefreshHardwareCapabilitiesAsync(forceReprobe: true);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"重新檢測硬體時發生異常：{ex.Message}", "硬體檢測提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void BtnBrowseSource_Click(object sender, RoutedEventArgs e)
@@ -104,10 +118,17 @@ public partial class MainWindow : Window
         if (_isClosingInProgress)
             return;
 
-        var (ok, err) = await _vm.AddJobFromInputsAsync(startImmediately: true);
-        if (!ok && !string.IsNullOrEmpty(err))
+        try
         {
-            MessageBox.Show(this, err, "設定檢查提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            var (ok, err) = await _vm.AddJobFromInputsAsync(startImmediately: true);
+            if (!ok && !string.IsNullOrEmpty(err))
+            {
+                MessageBox.Show(this, err, "設定檢查提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"啟動任務失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -116,10 +137,17 @@ public partial class MainWindow : Window
         if (_isClosingInProgress)
             return;
 
-        var (ok, err) = await _vm.AddJobFromInputsAsync(startImmediately: false);
-        if (!ok && !string.IsNullOrEmpty(err))
+        try
         {
-            MessageBox.Show(this, err, "設定檢查提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            var (ok, err) = await _vm.AddJobFromInputsAsync(startImmediately: false);
+            if (!ok && !string.IsNullOrEmpty(err))
+            {
+                MessageBox.Show(this, err, "設定檢查提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"加入排程失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -128,7 +156,14 @@ public partial class MainWindow : Window
         if (_isClosingInProgress)
             return;
 
-        await _vm.StartOrResumeQueueAsync();
+        try
+        {
+            await _vm.StartOrResumeQueueAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"開始佇列失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void BtnPauseQueue_Click(object sender, RoutedEventArgs e)
@@ -136,7 +171,14 @@ public partial class MainWindow : Window
         if (_isClosingInProgress)
             return;
 
-        await _vm.PauseQueueAsync();
+        try
+        {
+            await _vm.PauseQueueAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"暫停佇列失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void BtnMoveUp_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobUp();
@@ -152,7 +194,14 @@ public partial class MainWindow : Window
             return;
 
         string targetJobId = row.JobId;
-        await _vm.RetryJobByIdAsync(targetJobId);
+        try
+        {
+            await _vm.RetryJobByIdAsync(targetJobId);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"重試任務失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void BtnRemoveJob_Click(object sender, RoutedEventArgs e)
@@ -180,7 +229,14 @@ public partial class MainWindow : Window
                 return;
         }
 
-        await _vm.RemoveJobByIdAsync(targetJobId);
+        try
+        {
+            await _vm.RemoveJobByIdAsync(targetJobId);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"移除任務失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void BtnCopyDescription_Click(object sender, RoutedEventArgs e)

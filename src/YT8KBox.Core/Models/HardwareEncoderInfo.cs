@@ -34,6 +34,10 @@ public sealed class HardwareEncoderInfo
     public bool Supports8K10Bit { get; init; }
     public bool Supports4K10Bit { get; init; }
     public bool SupportsZeroCopyFilter { get; init; }
+    public int? PreferredAdapterIndex { get; init; }
+    public bool UseLowPower { get; init; } = true;
+    public bool SupportsHighTier { get; init; } = true;
+    public long DedicatedVramBytes { get; init; }
     public int RecommendedParallelWorkers { get; init; } = 1;
     public int PriorityScore { get; init; }
     public double ProbeElapsedMs { get; init; }
