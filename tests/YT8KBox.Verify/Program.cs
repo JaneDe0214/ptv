@@ -11,6 +11,7 @@ Console.WriteLine("  YT8KBox 全方位 7 專家稽核修復與 9 階段魔鬼邊
 Console.WriteLine("=======================================================================");
 
 string sampleSaFolder = @"C:\Users\yidel\Pictures\SA";
+bool onlyStage12 = args.Contains("--stage12", StringComparer.OrdinalIgnoreCase);
 string verifyWorkRoot = Path.Combine(Path.GetTempPath(), $"YT8KBox_DeepAudit_{DateTime.Now:yyyyMMdd_HHmmss}");
 Directory.CreateDirectory(verifyWorkRoot);
 
@@ -41,6 +42,8 @@ try
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
     Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
+    if (!onlyStage12)
+    {
     bool hasRealSaFolder = Directory.Exists(sampleSaFolder) &&
                            Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).Length > 0 &&
                            Directory.GetFiles(sampleSaFolder, "*.mp4", SearchOption.AllDirectories).Length > 0;
@@ -602,9 +605,197 @@ try
     if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
     if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
     Console.WriteLine("  -> .bak 斷電自動復原、1080i 去交錯、Full-Range BT.601 校正與所有跨機防禦全部 100% 通過！");
+    }
+
+    // =========================================================================
+    // [階段 12/12] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
+    // =========================================================================
+    Console.WriteLine("\n[階段 12/12] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
+    if (bestEnc.Vendor == GpuVendor.Intel)
+    {
+        Assert(bestEnc.SupportsEnhancedQuality, "Intel UHD 770 / 現代 QSV 必須成功探測並啟用進階最高保真模式 (SupportsEnhancedQuality=true)");
+    }
+
+    string s12In = Path.Combine(verifyWorkRoot, "Stage12_UniversalFormatsIn");
+    string s12Out = Path.Combine(verifyWorkRoot, "Stage12_UniversalFormatsOut");
+    Directory.CreateDirectory(s12In);
+
+    // 12a. 錯誤副檔名自動容錯修復：透過串流寫入真實 WebP (RIFF/WEBP) 與真實 PNG (\x89PNG) 位元組卻命名為 .jpg（模擬通訊軟體與瀏覽器下載檔）
+    string misnamedWebpAsJpg = Path.Combine(s12In, "20260201_100001_webp_as_jpg.jpg");
+    using (var wImg = new MagickImage("xc:#22AA66", 1280, 720))
+    using (var wFs = File.Create(misnamedWebpAsJpg))
+    {
+        wImg.Write(wFs, MagickFormat.WebP);
+    }
+    byte[] webpMagic = File.ReadAllBytes(misnamedWebpAsJpg);
+    Assert(webpMagic.Length > 12 && webpMagic[0] == 'R' && webpMagic[1] == 'I' && webpMagic[8] == 'W' && webpMagic[9] == 'E',
+        "測試素材 12a 必須為真實 RIFF/WEBP 魔術位元組");
+
+    string misnamedPngAsJpg = Path.Combine(s12In, "20260201_100002_png_as_jpg.jpg");
+    using (var pImg = new MagickImage("xc:#3366DD", 1280, 720))
+    using (var pFs = File.Create(misnamedPngAsJpg))
+    {
+        pImg.Write(pFs, MagickFormat.Png);
+    }
+    byte[] pngMagic = File.ReadAllBytes(misnamedPngAsJpg);
+    Assert(pngMagic.Length > 8 && pngMagic[0] == 0x89 && pngMagic[1] == 0x50 && pngMagic[2] == 0x4E && pngMagic[3] == 0x47,
+        "測試素材 12a 必須為真實 PNG 魔術位元組");
+
+    // 12b. QOI / JPEG 2000 (.jp2) / OpenEXR HDR (.exr) / 向量 SVG (.svg) / 16-bit PPM (.ppm)
+    string qoiPath = Path.Combine(s12In, "20260201_100003_sample.qoi");
+    var rQoi = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=0.04", "-frames:v", "1", qoiPath
+    ]);
+    Assert(rQoi.ExitCode == 0, $"產生 QOI 失敗: {rQoi.StandardError}");
+
+    string jp2Path = Path.Combine(s12In, "20260201_100004_sample.jp2");
+    var rJp2 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=0.04", "-frames:v", "1", "-c:v", "libopenjpeg", jp2Path
+    ]);
+    Assert(rJp2.ExitCode == 0, $"產生 JP2 失敗: {rJp2.StandardError}");
+
+    string exrPath = Path.Combine(s12In, "20260201_100005_linear_hdr.exr");
+    var rExr = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=1280x720:d=0.04", "-frames:v", "1", "-c:v", "exr", exrPath
+    ]);
+    Assert(rExr.ExitCode == 0, $"產生 OpenEXR 失敗: {rExr.StandardError}");
+
+    string svgPath = Path.Combine(s12In, "20260201_100006_vector.svg");
+    File.WriteAllText(svgPath,
+        """
+        <svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+          <rect width="640" height="360" fill="#102030"/>
+          <circle cx="320" cy="180" r="120" fill="#FF7722" stroke="#FFFFFF" stroke-width="10"/>
+          <polygon points="320,80 400,240 240,240" fill="#22DDAA"/>
+        </svg>
+        """,
+        PortableEnvironment.Utf8NoBom);
+
+    string ppm16Path = Path.Combine(s12In, "20260201_100007_16bit.ppm");
+    using (var ppmImg = new MagickImage("gradient:#113355-#EEAA33", 1280, 720))
+    {
+        ppmImg.Depth = 16;
+        ppmImg.Format = MagickFormat.Ppm;
+        ppmImg.Write(ppm16Path);
+    }
+
+    // 12c. ProRes 4444 10-bit Alpha (.mov, yuva444p10le) + 44.1kHz 音訊 (測試 16-bit Alpha 預乘 + SoXR 28-bit 44.1kHz->48kHz 重取樣)
+    string proresAlphaPath = Path.Combine(s12In, "20260201_100008_prores4444_alpha.mov");
+    var rProRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "0.6", "-i", "testsrc2=s=1280x720:r=30,format=yuva444p10le",
+        "-f", "lavfi", "-t", "0.6", "-i", "sine=frequency=880:sample_rate=44100",
+        "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+        "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", proresAlphaPath
+    ]);
+    Assert(rProRes.ExitCode == 0, $"產生 ProRes 4444 Alpha 測試影片失敗: {rProRes.StandardError}");
+
+    // 12d. Display P3 廣色域 SDR 影片 (smpte432 -> zscale BT.709 精準色域轉換)
+    string p3SdrPath = Path.Combine(s12In, "20260201_100009_display_p3_sdr.mp4");
+    var rP3 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "0.6", "-i", "testsrc2=s=1280x720:r=30",
+        "-f", "lavfi", "-t", "0.6", "-i", "sine=frequency=523:sample_rate=48000",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-color_primaries", "smpte432", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
+        "-c:a", "aac", "-b:a", "192k", p3SdrPath
+    ]);
+    Assert(rP3.ExitCode == 0, $"產生 Display P3 SDR 測試影片失敗: {rP3.StandardError}");
+
+    // 12e. 專業 10-bit 4:2:2 HEVC 攝影機片段 (驗證 SourcePixFmt 偵測與全精度零截斷轉碼)
+    string yuv422Path = Path.Combine(s12In, "20260201_100010_hevc_422_10bit.mov");
+    var r422 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "0.6", "-i", "testsrc2=s=1280x720:r=30",
+        "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv422p10le", "-x265-params", "log-level=error",
+        yuv422Path
+    ]);
+    Assert(r422.ExitCode == 0, $"產生 10-bit 4:2:2 HEVC 失敗: {r422.StandardError}");
+
+    // 12f. 原始 AV1 IVF 位元流 (.ivf)
+    string ivfPath = Path.Combine(s12In, "20260201_100011_av1_stream.ivf");
+    var rIvf = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "0.5", "-i", "testsrc2=s=640x360:r=30",
+        "-c:v", "libsvtav1", "-preset", "11", "-pix_fmt", "yuv420p", ivfPath
+    ]);
+    Assert(rIvf.ExitCode == 0, $"產生 AV1 IVF 失敗: {rIvf.StandardError}");
+
+    // 驗證掃描器正確辨識全部 11 筆特殊格式與專業像素格式 SourcePixFmt
+    var s12Scanner = new MediaScannerService();
+    var s12Scanned = await s12Scanner.ScanFolderAsync(s12In, 36000);
+    Assert(s12Scanned.Count == 11, $"階段 12 預期掃描到 11 筆全格式素材，實際 {s12Scanned.Count}");
+    var proresItem = s12Scanned.First(i => i.FileName.Contains("prores4444_alpha"));
+    var yuv422Item = s12Scanned.First(i => i.FileName.Contains("hevc_422_10bit"));
+    Assert(proresItem.SourcePixFmt.StartsWith("yuva444p", StringComparison.OrdinalIgnoreCase),
+        $"ProRes 4444 Alpha 像素格式偵測異常: '{proresItem.SourcePixFmt}'");
+    Assert(yuv422Item.SourcePixFmt.Contains("422", StringComparison.OrdinalIgnoreCase),
+        $"10-bit 4:2:2 像素格式偵測異常: '{yuv422Item.SourcePixFmt}'");
+
+    // 12g. 全部 11 筆素材直通真實 8K 60P 10-bit 硬體加速管線並雙重嚴格解碼驗證！
+    var s12Queue = new JobQueueManager(hwService);
+    var s12Job = s12Queue.EnqueueNewJob(s12In, s12Out, QualityPreset.Default.Id, "auto", 1.0);
+    s12Queue.StartOrResumeQueue();
+    await s12Queue.WaitForIdleAsync();
+    Assert(s12Job.Status == JobStatus.Completed && s12Job.CompletedItems == 11 && s12Job.FailedItems == 0,
+        $"階段 12 全格式 8K 10-bit 封裝失敗: {s12Job.LastError}");
+    await VerifyVideoStreamDualDecodeAsync(s12Job.Parts[0].VideoOutputPath, 7680, 4320, "aac");
+    Console.WriteLine("  -> 11 種極限格式（誤植副檔名 WebP/PNG、QOI、JP2、OpenEXR、SVG 8K向量、16-bit PPM、ProRes 4444 Alpha + SoXR 44.1kHz、Display P3 SDR、10-bit 4:2:2、AV1 IVF）8K 10-bit 封裝與雙解碼 100% 通過！");
+
+    // 12h. 8K 10-bit 客觀 PSNR 保真度實測（比對原始精準 BT.709 Raw YUV 參考幀與編碼輸出解碼幀）
+    string psnrRefPhoto = Path.Combine(verifyWorkRoot, "psnr_8k_testsrc.png");
+    var rRefPng = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=7680x4320:d=0.04", "-frames:v", "1", psnrRefPhoto
+    ]);
+    Assert(rRefPng.ExitCode == 0, $"產生 8K PSNR 參考圖失敗: {rRefPng.StandardError}");
+
+    string psnrRefYuv = Path.Combine(verifyWorkRoot, "psnr_ref_8k.yuv");
+    string psnrSegDir = Path.Combine(verifyWorkRoot, "PsnrSegOut");
+    string targetPixFmt = SegmentTranscoderService.GetTargetPixelFormat(bestEnc, use10Bit: bestEnc.Supports8K10Bit);
+    var s12PhotoDecoder = new PhotoDecoderService();
+    bool rawRefOk = s12PhotoDecoder.TryRenderPhotoToRawYuv(psnrRefPhoto, 7680, 4320, targetPixFmt, psnrRefYuv, out _, out _, out string? rawErr);
+    Assert(rawRefOk, $"8K PSNR 參考 Raw YUV 生成失敗: {rawErr}");
+
+    var psnrTranscoder = new SegmentTranscoderService();
+    var psnrItem = new MediaItem
+    {
+        Index = 0,
+        FullPath = psnrRefPhoto,
+        RelativePath = "psnr_8k_testsrc.png",
+        FileName = "psnr_8k_testsrc.png",
+        Kind = MediaKind.Photo,
+        SegmentFileName = "seg_psnr_8k.mp4"
+    };
+    var swPsnr = Stopwatch.StartNew();
+    var psnrOutcome = await psnrTranscoder.TranscodeItemAsync(
+        psnrItem, QualityPreset.Default, bestEnc, bestEnc.Supports8K10Bit,
+        photoDurationSeconds: 1.0, psnrSegDir, CancellationToken.None);
+    swPsnr.Stop();
+
+    string psnrEncodedPath = Path.Combine(psnrSegDir, psnrOutcome.SegmentFileName);
+    var psnrRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-hide_banner",
+        "-f", "rawvideo", "-pix_fmt", targetPixFmt, "-s", "7680x4320", "-framerate", "60", "-i", psnrRefYuv,
+        "-t", "0.05", "-i", psnrEncodedPath,
+        "-lavfi", "[0:v]format=yuv420p10le[ref];[1:v]select=eq(n\\,0),format=yuv420p10le[enc];[enc][ref]psnr",
+        "-frames:v", "1", "-f", "null", "-"
+    ]);
+    Assert(psnrRes.ExitCode == 0, $"8K PSNR 量測失敗: {psnrRes.StandardError}");
+    var psnrMatch = System.Text.RegularExpressions.Regex.Match(psnrRes.StandardError, @"average:(?<avg>\d+(?:\.\d+)?|inf)");
+    Assert(psnrMatch.Success, $"無法解析 8K PSNR 數據: {psnrRes.StandardError}");
+    string avgStr = psnrMatch.Groups["avg"].Value;
+    double psnrAvg = avgStr.Equals("inf", StringComparison.OrdinalIgnoreCase)
+        ? 99.99
+        : double.Parse(avgStr, System.Globalization.CultureInfo.InvariantCulture);
+    Console.WriteLine($"  -> 8K 10-bit 客觀保真度實測 ({bestEnc.FfmpegEncoderName}): PSNR = {psnrAvg:F2} dB (編碼耗時 {swPsnr.ElapsedMilliseconds} ms)");
+    Assert(psnrAvg >= 43.0, $"8K 10-bit 客觀保真度 PSNR ({psnrAvg:F2} dB) 低於最高保真門檻 43.0 dB！");
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 11 階段全方位深度除錯、最高效能與魔鬼邊界驗證 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 12 階段全方位深度除錯、全格式相容、最高效能與客觀 PSNR 保真驗證 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally

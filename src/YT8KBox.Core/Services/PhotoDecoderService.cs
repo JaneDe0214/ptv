@@ -8,12 +8,13 @@ namespace YT8KBox.Core.Services;
 
 /// <summary>
 /// 最高保真照片解碼與畫布合成服務：
-/// 1. 內建 Magick.NET-Q16 (libheif + libde265 + LibRaw + OpenJPEG + WebP + JXL) 原生解碼引擎，
-///    100% 支援 iPhone HEIC (含 tiled-grid / Display P3 / EXIF Orientation)、相機 RAW (含相機白平衡與 ITU-T T.81 O(N) 線性時間全尺寸內嵌 JPEG 備援)、
-///    AVIF、JXL、WebP、TIFF (零像素展開 Ping 選幀)、PSD (8BIM 0x0421 自動偵測無預合圖層)、ICO、JPG、PNG。
-/// 2. 全面透過長路徑 FileStream 讀取，徹底杜絕 >260 字元深層中文路徑與檔名含 "[1]" 造成的 ImageMagick 幀索引崩潰。
-/// 3. 嚴謹色彩管理：防範損壞/錯置 CMYK/Gray ICC 反相、無 ICC 之 CMYK 與 EXIF R03 AdobeRGB 校正、LinearGray Gamma 校正至標準 3 通道 TrueColor sRGB。
-/// 4. 超高畫素全景圖記憶體閘門保護 (GiantPhotoGate.WaitAsync(ct) + ResourceLimits)，支援即時取消且杜絕多執行緒併發 OOM。
+/// 1. 內建 Magick.NET-Q16 (libheif + libde265 + LibRaw + OpenJPEG + WebP + JXL + OpenEXR + RSVG) 原生解碼引擎，
+///    100% 支援 iPhone HEIC (含 tiled-grid / Display P3 / EXIF Orientation)、全廠牌相機 RAW (含相機白平衡與 ITU-T T.81 O(N) 線性時間全尺寸內嵌 JPEG 備援)、
+///    AVIF、JXL、WebP、JPEG 2000 (JP2/J2K)、OpenEXR/Radiance HDR、SVG 8K 高解析向量光柵化、QOI、TIFF (零像素展開 Ping 選幀)、PSD/PSB/XCF 多圖層、ICO/CUR、JPG、PNG。
+/// 2. 內建魔術位元組自動容錯修復：遇到通訊軟體/瀏覽器將 WebP、PNG、HEIC、AVIF 誤存為 .jpg 或錯誤副檔名時自動重偵測真實格式。
+/// 3. 全面透過長路徑 FileStream 讀取，徹底杜絕 >260 字元深層中文路徑與檔名含 "[1]" 造成的 ImageMagick 幀索引崩潰。
+/// 4. 嚴謹色彩管理：防範損壞/錯置 CMYK/Gray ICC 反相、無 ICC 之 CMYK 與 EXIF R03 AdobeRGB 校正、Linear RGB / LinearGray Gamma 校正至標準 3 通道 TrueColor sRGB。
+/// 5. 超高畫素全景圖記憶體閘門保護 (GiantPhotoGate.Wait(ct) + ResourceLimits)，支援即時取消且杜絕多執行緒併發 OOM。
 /// </summary>
 public sealed class PhotoDecoderService
 {
@@ -22,9 +23,11 @@ public sealed class PhotoDecoderService
 
     private static readonly HashSet<string> RawExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2",
-        ".dng", ".orf", ".rw2", ".pef", ".raf", ".raw",
-        ".3fr", ".erf", ".kdc", ".mef", ".mos", ".mrw", ".x3f"
+        ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2",
+        ".dng", ".orf", ".ori", ".rw2", ".rwl", ".pef", ".ptx", ".raf", ".raw",
+        ".3fr", ".fff", ".iiq", ".cap", ".eip", ".srw", ".erf",
+        ".kdc", ".k25", ".dcr", ".dcs", ".drf", ".mef", ".mos", ".mrw", ".mdc",
+        ".x3f", ".gpr", ".bay", ".bmq", ".cs1", ".rmf"
     };
 
     public PhotoDecoderService()
@@ -813,32 +816,113 @@ public sealed class PhotoDecoderService
             }
         }
 
-        // 多圖層 PSD：先透過 8BIM 0x0421 偵測是否具備預合圖層 (Maximize Compatibility)，
+        // 多圖層 PSD / PSB：先透過 8BIM 0x0421 偵測是否具備預合圖層 (Maximize Compatibility)，
         // 若具備則極速讀取第 0 層；若關閉相容性無預合層則自動合成全部圖層，杜絕缺圖或雙倍不透明度！
-        if (ext.Equals(".psd", StringComparison.OrdinalIgnoreCase))
+        if (ext.Equals(".psd", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".psb", StringComparison.OrdinalIgnoreCase))
         {
-            bool hasMergedComposite = InspectPsdHasMergedComposite(sourcePhotoPath);
-            using var fs = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (hasMergedComposite)
+            try
             {
-                var psdSingleSettings = new MagickReadSettings { Format = MagickFormat.Psd, FrameIndex = 0, FrameCount = 1 };
-                return new MagickImage(fs, psdSingleSettings);
-            }
+                MagickFormat psdFmt = ext.Equals(".psb", StringComparison.OrdinalIgnoreCase)
+                    ? MagickFormat.Psb
+                    : MagickFormat.Psd;
+                bool hasMergedComposite = InspectPsdHasMergedComposite(sourcePhotoPath);
+                using var fs = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (hasMergedComposite)
+                {
+                    var psdSingleSettings = new MagickReadSettings { Format = psdFmt, FrameIndex = 0, FrameCount = 1 };
+                    return new MagickImage(fs, psdSingleSettings);
+                }
 
-            var psdLayerSettings = new MagickReadSettings
+                var psdLayerSettings = new MagickReadSettings
+                {
+                    Format = psdFmt,
+                    Defines = new PsdReadDefines { ReplicateProfile = true }
+                };
+                using var psdCol = new MagickImageCollection(fs, psdLayerSettings);
+                if (psdCol.Count > 0)
+                {
+                    return (MagickImage)psdCol.Flatten(MagickColors.Black);
+                }
+            }
+            catch (OperationCanceledException)
             {
-                Format = MagickFormat.Psd,
-                Defines = new PsdReadDefines { ReplicateProfile = true }
-            };
-            using var psdCol = new MagickImageCollection(fs, psdLayerSettings);
-            if (psdCol.Count > 0)
+                throw;
+            }
+            catch
             {
-                return (MagickImage)psdCol.Flatten(MagickColors.Black);
+                // 若實際檔案內容非 PSD/PSB（副檔名誤植），退回魔術位元組自動辨識
             }
         }
 
-        // 多尺寸圖示 ICO 或多頁 TIFF：先以零像素展開之 Ping 找出最大解析度頁索引，再單獨解碼該幀（省去 98% 非受管記憶體峰值！）
+        // GIMP 多圖層 XCF：合成全部可見圖層於純黑底，避免只讀到第一層造成缺圖
+        if (ext.Equals(".xcf", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var fsXcf = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var xcfSettings = new MagickReadSettings { Format = MagickFormat.Xcf };
+                using var xcfCol = new MagickImageCollection(fsXcf, xcfSettings);
+                if (xcfCol.Count > 0)
+                {
+                    return (MagickImage)xcfCol.Flatten(MagickColors.Black);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // 退回魔術位元組自動辨識
+            }
+        }
+
+        // 向量圖檔 SVG / SVGZ：依目標畫布動態拉高光柵化 DPI，讓向量圖直接以 8K 銳利解析度繪製而不模糊！
+        if (ext.Equals(".svg", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".svgz", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                MagickFormat svgFmt = ext.Equals(".svgz", StringComparison.OrdinalIgnoreCase)
+                    ? MagickFormat.Svgz
+                    : MagickFormat.Svg;
+                double targetDpi = 300.0;
+                try
+                {
+                    using var fsSvgPing = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    using var svgPing = new MagickImage();
+                    svgPing.Ping(fsSvgPing, new MagickReadSettings { Format = svgFmt });
+                    if (svgPing.Width > 0 && svgPing.Height > 0)
+                    {
+                        double scaleNeeded = Math.Min((double)canvasWidth / svgPing.Width, (double)canvasHeight / svgPing.Height);
+                        targetDpi = Math.Clamp(scaleNeeded * 96.0, 96.0, 600.0);
+                    }
+                }
+                catch { }
+
+                using var fsSvg = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var svgSettings = new MagickReadSettings
+                {
+                    Format = svgFmt,
+                    Density = new Density(targetDpi, targetDpi),
+                    BackgroundColor = MagickColors.Black
+                };
+                return new MagickImage(fsSvg, svgSettings);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // 退回魔術位元組自動辨識
+            }
+        }
+
+        // 多尺寸圖示 ICO/CUR 或多頁 TIFF：先以零像素展開之 Ping 找出最大解析度頁索引，再單獨解碼該幀（省去 98% 非受管記憶體峰值！）
         if (ext.Equals(".ico", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".cur", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".tif", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".tiff", StringComparison.OrdinalIgnoreCase))
         {
@@ -886,7 +970,7 @@ public sealed class PhotoDecoderService
             }
             catch
             {
-                // 退回單幀讀取
+                // 退回單幀與魔術位元組讀取
             }
         }
 
@@ -918,11 +1002,22 @@ public sealed class PhotoDecoderService
                 MagickImage? embeddedPreview = TryExtractEmbeddedJpegFromRaw(sourcePhotoPath, ct);
                 if (embeddedPreview != null)
                     return embeddedPreview;
+
+                // 最後保底：若為誤掛 RAW 副檔名之標準圖片，嘗試魔術位元組自動辨識
+                try
+                {
+                    using var fsAutoRaw = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    return new MagickImage(fsAutoRaw, new MagickReadSettings { FrameIndex = 0, FrameCount = 1 });
+                }
+                catch
+                {
+                    // 拋出原始 RAW 解碼失敗例外
+                }
                 throw;
             }
         }
 
-        // 一般靜態照片（HEIC / HEIF / HIF / AVIF / JXL / WebP / PNG / JPG / BMP / TGA）
+        // 一般與專業靜態照片（HEIC / HEIF / HIF / AVIF / JXL / WebP / JP2 / EXR / HDR / QOI / DPX / PNG / JPG / BMP / TGA）
         using var fsStd = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var stdSettings = new MagickReadSettings
         {
@@ -940,7 +1035,25 @@ public sealed class PhotoDecoderService
             stdSettings.SetDefine(MagickFormat.Jpeg, "size", $"{maxDimHint}x{maxDimHint}");
         }
 
-        return new MagickImage(fsStd, stdSettings);
+        try
+        {
+            return new MagickImage(fsStd, stdSettings);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch when (explicitFormat != MagickFormat.Unknown)
+        {
+            // 魔術位元組自動容錯修復：常見於通訊軟體 (LINE/WhatsApp/WeChat) 或瀏覽器將 WebP / PNG / HEIC / AVIF 誤存為 .jpg！
+            fsStd.Position = 0;
+            var autoDetectSettings = new MagickReadSettings
+            {
+                FrameIndex = 0,
+                FrameCount = 1
+            };
+            return new MagickImage(fsStd, autoDetectSettings);
+        }
     }
 
     private static bool InspectPsdHasMergedComposite(string psdPath)
@@ -1403,9 +1516,12 @@ public sealed class PhotoDecoderService
 
     public static MagickFormat ResolveMagickFormat(string ext) => ext.ToLowerInvariant() switch
     {
-        ".heic" or ".heif" or ".hif" => MagickFormat.Heic,
-        ".avif" => MagickFormat.Avif,
+        ".heic" or ".heif" or ".hif" or ".heics" => MagickFormat.Heic,
+        ".avif" or ".avifs" => MagickFormat.Avif,
         ".jpg" or ".jpeg" or ".jpe" or ".jfif" => MagickFormat.Jpg,
+        ".jp2" or ".jpf" or ".jpx" => MagickFormat.Jp2,
+        ".j2k" => MagickFormat.J2k,
+        ".j2c" => MagickFormat.J2c,
         ".png" or ".apng" => MagickFormat.Png,
         ".webp" => MagickFormat.WebP,
         ".jxl" => MagickFormat.Jxl,
@@ -1413,27 +1529,58 @@ public sealed class PhotoDecoderService
         ".tif" or ".tiff" => MagickFormat.Tiff,
         ".gif" => MagickFormat.Gif,
         ".psd" => MagickFormat.Psd,
+        ".psb" => MagickFormat.Psb,
+        ".xcf" => MagickFormat.Xcf,
         ".tga" => MagickFormat.Tga,
         ".ico" => MagickFormat.Ico,
+        ".cur" => MagickFormat.Cur,
+        ".exr" => MagickFormat.Exr,
+        ".hdr" => MagickFormat.Hdr,
+        ".pfm" => MagickFormat.Pfm,
+        ".dpx" => MagickFormat.Dpx,
+        ".cin" => MagickFormat.Cin,
+        ".dds" => MagickFormat.Dds,
+        ".pcx" => MagickFormat.Pcx,
+        ".svg" => MagickFormat.Svg,
+        ".svgz" => MagickFormat.Svgz,
+        ".qoi" => MagickFormat.Qoi,
+        ".sgi" => MagickFormat.Sgi,
+        ".xbm" => MagickFormat.Xbm,
+        ".xpm" => MagickFormat.Xpm,
+        ".wbmp" => MagickFormat.Wbmp,
+        ".ppm" => MagickFormat.Ppm,
+        ".pgm" => MagickFormat.Pgm,
+        ".pbm" => MagickFormat.Pbm,
+        ".pnm" => MagickFormat.Pnm,
+        ".pam" => MagickFormat.Pam,
         ".cr2" => MagickFormat.Cr2,
         ".cr3" => MagickFormat.Cr3,
+        ".crw" => MagickFormat.Crw,
         ".nef" => MagickFormat.Nef,
         ".nrw" => MagickFormat.Nrw,
         ".arw" => MagickFormat.Arw,
         ".srf" => MagickFormat.Srf,
         ".sr2" => MagickFormat.Sr2,
-        ".dng" or ".raw" => MagickFormat.Dng,
+        ".dng" or ".raw" or ".dcs" or ".drf" or ".ptx" or ".ori" or ".gpr" or ".cap" or ".eip" or ".bay" or ".bmq" or ".cs1" => MagickFormat.Dng,
         ".orf" => MagickFormat.Orf,
         ".rw2" => MagickFormat.Rw2,
+        ".rwl" => MagickFormat.Rwl,
         ".pef" => MagickFormat.Pef,
         ".raf" => MagickFormat.Raf,
         ".3fr" => MagickFormat.ThreeFr,
+        ".fff" => MagickFormat.Fff,
+        ".iiq" => MagickFormat.Iiq,
+        ".srw" => MagickFormat.Srw,
         ".erf" => MagickFormat.Erf,
         ".kdc" => MagickFormat.Kdc,
+        ".k25" => MagickFormat.K25,
+        ".dcr" => MagickFormat.Dcr,
         ".mef" => MagickFormat.Mef,
         ".mos" => MagickFormat.Mos,
         ".mrw" => MagickFormat.Mrw,
+        ".mdc" => MagickFormat.Mdc,
         ".x3f" => MagickFormat.X3f,
+        ".rmf" => MagickFormat.Rmf,
         _ => MagickFormat.Unknown
     };
 }

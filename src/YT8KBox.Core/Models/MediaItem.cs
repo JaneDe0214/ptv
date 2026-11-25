@@ -56,6 +56,7 @@ public sealed class MediaItem
     public bool HasAudioStream { get; set; }
     public int AudioChannels { get; set; }
     public string SourceVideoCodec { get; set; } = string.Empty;
+    public string SourcePixFmt { get; set; } = string.Empty;
     public string ColorTransfer { get; set; } = string.Empty;
     public string ColorPrimaries { get; set; } = string.Empty;
     public string ColorSpace { get; set; } = string.Empty;

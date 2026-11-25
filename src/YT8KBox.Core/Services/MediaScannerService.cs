@@ -11,8 +11,8 @@ namespace YT8KBox.Core.Services;
 
 /// <summary>
 /// 高效能多執行緒媒體掃描與時間軸排序服務：
-/// 1. 支援 50+ 種照片與影片格式（含 HEIC / HEIF / HIF / AVIF / RAW / JXL / 動態 GIF/WebP/APNG / HEVC / MOV / MKV / MTS）。
-/// 2. 雙引擎 EXIF 時間讀取、跨時區旅遊相簿主時區對齊 (Two-Pass TimeZone Alignment)、Apple creationdate 與相機起點/終點雙模型因果消歧義。
+/// 1. 支援 140+ 種照片、專業 RAW、向量/HDR 圖檔與影片格式（含 HEIC / HEIF / HIF / AVIF / JXL / JP2 / EXR / HDR / SVG / QOI / 全廠牌 RAW / 動態 GIF·WebP·APNG·JXL·AVIF / HEVC / AV1 / VVC H.266 / ProRes / DNxHR / MOV / MKV / MTS / MXF / INSV 等）。
+/// 2. 雙引擎 EXIF 時間讀取（含錯誤副檔名魔術位元組自動容錯）、跨時區旅遊相簿主時區對齊 (Two-Pass TimeZone Alignment)、Apple creationdate 與相機起點/終點雙模型因果消歧義。
 /// 3. Symlink / Junction 實體祖先循環防護（同時完整相容 OneDrive / iCloud 與磁碟區掛載點）、Windows 自然檔名排序 (IMG_2 < IMG_10)。
 /// 4. 全面透過長路徑 FileStream 與 file:\\?\ URL 讀取，支援 >260 字元路徑與 '-' 開頭檔名。
 /// </summary>
@@ -20,22 +20,39 @@ public sealed partial class MediaScannerService
 {
     public static readonly HashSet<string> SupportedPhotoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".heic", ".heif", ".hif", ".avif",
-        ".jpg", ".jpeg", ".jpe", ".jfif",
-        ".png", ".apng", ".webp", ".jxl", ".bmp", ".dib",
-        ".tif", ".tiff", ".gif", ".psd", ".tga", ".ico",
-        ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2",
-        ".dng", ".orf", ".rw2", ".pef", ".raf", ".raw",
-        ".3fr", ".erf", ".kdc", ".mef", ".mos", ".mrw", ".x3f"
+        // 現代高效格式與蘋果/安卓照片
+        ".heic", ".heif", ".hif", ".heics", ".avif", ".avifs", ".jxl", ".webp",
+        // 標準點陣與印刷/設計圖檔
+        ".jpg", ".jpeg", ".jpe", ".jfif", ".jp2", ".j2k", ".j2c", ".jpf", ".jpx",
+        ".png", ".apng", ".bmp", ".dib", ".tif", ".tiff", ".gif",
+        ".psd", ".psb", ".xcf", ".tga", ".ico", ".cur",
+        // 高動態範圍 (HDR/VFX) / 向量 / 專業與特殊影像格式
+        ".exr", ".hdr", ".pfm", ".dpx", ".cin",
+        ".svg", ".svgz", ".qoi", ".dds", ".pcx", ".sgi", ".xbm", ".xpm", ".wbmp",
+        ".ppm", ".pgm", ".pbm", ".pnm", ".pam",
+        // 全廠牌數位單眼 / 無反 / 中片幅 / 運動相機 RAW 原始檔
+        ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2",
+        ".dng", ".orf", ".ori", ".rw2", ".rwl", ".pef", ".ptx", ".raf", ".raw",
+        ".3fr", ".fff", ".iiq", ".cap", ".eip", ".srw", ".erf",
+        ".kdc", ".k25", ".dcr", ".dcs", ".drf", ".mef", ".mos", ".mrw", ".mdc",
+        ".x3f", ".gpr", ".bay", ".bmq", ".cs1", ".rmf"
     };
 
     public static readonly HashSet<string> SupportedVideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".mp4", ".mov", ".m4v", ".mkv", ".webm",
-        ".avi", ".wmv", ".asf", ".mts", ".m2ts", ".ts", ".m2t",
+        // 主流容器與現代串流 (H.264 / HEVC / AV1 / VVC H.266 / VP9 / ProRes / DNxHR)
+        ".mp4", ".mov", ".qt", ".m4v", ".m4s", ".mkv", ".webm", ".ogg", ".ogv", ".ogm",
+        // 傳統電腦 / 攝影機 / 藍光 / 廣電 / 光碟格式
+        ".avi", ".wmv", ".asf", ".mts", ".m2ts", ".ts", ".m2t", ".trp", ".tp", ".m2p", ".vro",
         ".3gp", ".3g2", ".flv", ".f4v",
-        ".mpg", ".mpeg", ".mpe", ".mpv", ".vob",
-        ".ogv", ".dv", ".mxf", ".rm", ".rmvb", ".divx", ".tod", ".mod"
+        ".mpg", ".mpeg", ".mpe", ".mpv", ".m2v", ".mp2v", ".mpv2", ".mpeg2", ".mpeg4", ".vob",
+        ".dv", ".mxf", ".gxf", ".lxf", ".wtv", ".dvr-ms",
+        ".rm", ".rmvb", ".divx", ".xvid", ".tod", ".mod",
+        // 運動相機 / 全景 / 行車紀錄器 / 遊戲動畫影音（刻意排除 GoPro 低解析度複本 .lrv）
+        ".insv", ".360", ".dav", ".bik", ".bk2", ".smk", ".amv", ".nsv",
+        // 原始視訊位元流與無損/封裝串流
+        ".h264", ".264", ".h265", ".265", ".hevc", ".vvc", ".h266", ".266",
+        ".ivf", ".av1", ".nut", ".y4m", ".mjpeg", ".mjpg"
     };
 
     // 1. Google Pixel 專屬毫秒 UTC 檔名：PXL_20230618_053614123
@@ -194,6 +211,7 @@ public sealed partial class MediaScannerService
                         HasAudioStream = item.HasAudioStream,
                         AudioChannels = item.AudioChannels,
                         SourceVideoCodec = item.SourceVideoCodec,
+                        SourcePixFmt = item.SourcePixFmt,
                         ColorTransfer = item.ColorTransfer,
                         ColorPrimaries = item.ColorPrimaries,
                         ColorSpace = item.ColorSpace,
@@ -589,15 +607,31 @@ public sealed partial class MediaScannerService
                     mayBeAnimated = true;
                 }
             }
+            else if (ext.Equals(".jxl", StringComparison.OrdinalIgnoreCase) ||
+                     ext.Equals(".avif", StringComparison.OrdinalIgnoreCase) ||
+                     ext.Equals(".avifs", StringComparison.OrdinalIgnoreCase) ||
+                     ext.Equals(".heics", StringComparison.OrdinalIgnoreCase))
+            {
+                var fiAnim = new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(filePath));
+                if (fiAnim.Exists && fiAnim.Length > 0 && fiAnim.Length <= 100L * 1024 * 1024)
+                {
+                    mayBeAnimated = true;
+                }
+            }
 
             if (!mayBeAnimated)
                 return false;
 
-            // 對於 GIF / WebP 透過 MagickImageCollection.Ping 快速計算各幀延遲總和
+            // 透過 MagickImageCollection.Ping 零像素展開快速計算各幀延遲總和
             using (var fs = PortableEnvironment.OpenExtendedFileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
+                var pingSettings = new MagickReadSettings();
+                MagickFormat explicitFmt = PhotoDecoderService.ResolveMagickFormat(ext);
+                if (explicitFmt != MagickFormat.Unknown)
+                    pingSettings.Format = explicitFmt;
+
                 using var col = new MagickImageCollection();
-                col.Ping(fs);
+                col.Ping(fs, pingSettings);
                 if (col.Count > 1)
                 {
                     width = (int)col[0].Width;
@@ -855,7 +889,16 @@ public sealed partial class MediaScannerService
                 if (fmt != MagickFormat.Unknown) settings.Format = fmt;
 
                 using var info = new MagickImage();
-                info.Ping(fs, settings);
+                try
+                {
+                    info.Ping(fs, settings);
+                }
+                catch when (fmt != MagickFormat.Unknown)
+                {
+                    // 副檔名誤植容錯（例如 WebP/PNG 誤存為 .jpg）：改以魔術位元組自動探測
+                    fs.Position = 0;
+                    info.Ping(fs, new MagickReadSettings { FrameIndex = 0, FrameCount = 1 });
+                }
                 if ((int)info.Width > item.SourceWidth) item.SourceWidth = (int)info.Width;
                 if ((int)info.Height > item.SourceHeight) item.SourceHeight = (int)info.Height;
 
@@ -1015,6 +1058,7 @@ public sealed partial class MediaScannerService
                                 {
                                     foundRealVideoStream = true;
                                     item.SourceVideoCodec = GetJsonStringOrDefault(stream, "codec_name");
+                                    item.SourcePixFmt = GetJsonStringOrDefault(stream, "pix_fmt");
                                     item.SourceWidth = w;
                                     item.SourceHeight = h;
                                     item.ColorTransfer = GetJsonStringOrDefault(stream, "color_transfer");

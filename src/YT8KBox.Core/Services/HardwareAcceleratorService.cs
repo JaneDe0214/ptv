@@ -117,7 +117,7 @@ public sealed class HardwareAcceleratorService
             string adapterTopology = string.Join(",", hwAdapters.Select(a => $"{a.AdapterIndex}:{a.VendorId:X4}:{a.DeviceId:X4}:{a.DedicatedVideoMemoryBytes}"));
             // 指紋納入硬體拓撲、驅動版本、記憶體量與 FFmpeg 檔案時間戳/大小：任何變動皆自動重測
             string hwFingerprint =
-                $"v5_dxgi_d3d12|{cpuName}|{totalMemBytes}|{adapterTopology}|{string.Join(",", gpuNames)}|{string.Join(",", driverVersions)}|{PortableEnvironment.FfmpegPath}:{ffmpegLen}:{ffmpegTicks}";
+                $"v6_maxfidelity|{cpuName}|{totalMemBytes}|{adapterTopology}|{string.Join(",", gpuNames)}|{string.Join(",", driverVersions)}|{PortableEnvironment.FfmpegPath}:{ffmpegLen}:{ffmpegTicks}";
 
             if (!forceReprobe && File.Exists(PortableEnvironment.HardwareCacheFilePath))
             {
@@ -323,7 +323,7 @@ public sealed class HardwareAcceleratorService
         // CPU 軟體編碼器只需極小畫面確認 FFmpeg 內建該編碼器；16 執行緒且 >= 14GB RAM 以上自動開啟 2 路並行切片加速！
         if (def.Vendor == GpuVendor.CpuSoftware)
         {
-            var swCheck = await RunMiniEncodeProbeAsync(def, 320, 180, use10Bit: true, adapterIndex: null, useLowPower: true, useHighTier: true, ct).ConfigureAwait(false);
+            var swCheck = await RunMiniEncodeProbeAsync(def, 320, 180, use10Bit: true, adapterIndex: null, useLowPower: true, useHighTier: true, useEnhancedQuality: true, ct).ConfigureAwait(false);
             if (!swCheck.Success)
                 return null;
 
@@ -342,6 +342,7 @@ public sealed class HardwareAcceleratorService
                 Supports8K10Bit = true,
                 Supports4K10Bit = true,
                 SupportsZeroCopyFilter = false,
+                SupportsEnhancedQuality = true,
                 RecommendedParallelWorkers = cpuWorkers,
                 PriorityScore = def.BasePriority,
                 ProbeElapsedMs = swCheck.ElapsedMs
@@ -353,6 +354,7 @@ public sealed class HardwareAcceleratorService
         int? adapterIndex = adapter?.AdapterIndex;
         bool useLowPower = true;
         bool supportsHighTier = true;
+        bool supportsEnhancedQuality = true;
 
         bool supports8K = false;
         bool supports8K10Bit = false;
@@ -360,11 +362,11 @@ public sealed class HardwareAcceleratorService
         bool supports4K10Bit = false;
         double elapsedMs = 0;
 
-        async Task RunResolutionSweepAsync(bool tryLowPower, bool tryHighTier)
+        async Task RunResolutionSweepAsync(bool tryLowPower, bool tryHighTier, bool tryEnhancedQuality)
         {
             if (canTry10Bit)
             {
-                var probe8k10 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: true, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                var probe8k10 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: true, adapterIndex, tryLowPower, tryHighTier, tryEnhancedQuality, ct).ConfigureAwait(false);
                 if (probe8k10.Success)
                 {
                     supports8K = true;
@@ -377,7 +379,7 @@ public sealed class HardwareAcceleratorService
 
             if (!supports8K)
             {
-                var probe8k8 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: false, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                var probe8k8 = await RunMiniEncodeProbeAsync(def, 7680, 4320, use10Bit: false, adapterIndex, tryLowPower, tryHighTier, tryEnhancedQuality, ct).ConfigureAwait(false);
                 if (probe8k8.Success)
                 {
                     supports8K = true;
@@ -388,7 +390,7 @@ public sealed class HardwareAcceleratorService
 
             if (!supports4K10Bit && canTry10Bit)
             {
-                var probe4k10 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: true, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                var probe4k10 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: true, adapterIndex, tryLowPower, tryHighTier, tryEnhancedQuality, ct).ConfigureAwait(false);
                 if (probe4k10.Success)
                 {
                     supports4K = true;
@@ -399,7 +401,7 @@ public sealed class HardwareAcceleratorService
 
             if (!supports8K && !supports4K)
             {
-                var probe4k8 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: false, adapterIndex, tryLowPower, tryHighTier, ct).ConfigureAwait(false);
+                var probe4k8 = await RunMiniEncodeProbeAsync(def, 3840, 2160, use10Bit: false, adapterIndex, tryLowPower, tryHighTier, tryEnhancedQuality, ct).ConfigureAwait(false);
                 if (probe4k8.Success)
                 {
                     supports4K = true;
@@ -408,26 +410,38 @@ public sealed class HardwareAcceleratorService
             }
         }
 
-        // 第一輪：最高效能預設（Intel VDENC low_power=1、NVIDIA/AMD High Tier）
-        await RunResolutionSweepAsync(tryLowPower: true, tryHighTier: true).ConfigureAwait(false);
+        // 第一輪：最高效能與最高保真預設（Intel medium+archive+mbbrc+extbrc、NVIDIA p4+spatial-aq、AMD balanced+vbaq）
+        await RunResolutionSweepAsync(tryLowPower: true, tryHighTier: true, tryEnhancedQuality: true).ConfigureAwait(false);
+
+        // 若較舊驅動不支援進階自適應量化/extbrc，自動退回標準高速相容參數重測，確保跨電腦 100% 不掉硬體加速！
+        if (!supports8K && !supports4K && def.Vendor is GpuVendor.Intel or GpuVendor.Nvidia or GpuVendor.Amd)
+        {
+            await RunResolutionSweepAsync(tryLowPower: true, tryHighTier: true, tryEnhancedQuality: false).ConfigureAwait(false);
+            if (supports8K || supports4K)
+            {
+                supportsEnhancedQuality = false;
+            }
+        }
 
         // 舊世代 Intel（如 6~10 代 Core UHD 620/630）可能未啟用 VDENC HuC，自動回退 VME (-low_power 0) 仍享硬體加速！
         if (!supports8K && !supports4K && def.Vendor == GpuVendor.Intel)
         {
-            await RunResolutionSweepAsync(tryLowPower: false, tryHighTier: true).ConfigureAwait(false);
+            await RunResolutionSweepAsync(tryLowPower: false, tryHighTier: true, tryEnhancedQuality: false).ConfigureAwait(false);
             if (supports8K || supports4K)
             {
                 useLowPower = false;
+                supportsEnhancedQuality = false;
             }
         }
 
         // 舊世代 AMD（Polaris/Vega 等 VCN 1.0）若不支援 HEVC High Tier，自動回退 Main Tier 探測 4K！
         if (!supports8K && !supports4K && def.Vendor == GpuVendor.Amd && def.Family == VideoCodecFamily.Hevc)
         {
-            await RunResolutionSweepAsync(tryLowPower: true, tryHighTier: false).ConfigureAwait(false);
+            await RunResolutionSweepAsync(tryLowPower: true, tryHighTier: false, tryEnhancedQuality: false).ConfigureAwait(false);
             if (supports8K || supports4K)
             {
                 supportsHighTier = false;
+                supportsEnhancedQuality = false;
             }
         }
 
@@ -499,6 +513,7 @@ public sealed class HardwareAcceleratorService
             PreferredAdapterIndex = adapterIndex,
             UseLowPower = useLowPower,
             SupportsHighTier = supportsHighTier,
+            SupportsEnhancedQuality = supportsEnhancedQuality,
             DedicatedVramBytes = dedicatedVram,
             RecommendedParallelWorkers = recommendedWorkers,
             PriorityScore = priority,
@@ -514,6 +529,7 @@ public sealed class HardwareAcceleratorService
         int? adapterIndex,
         bool useLowPower,
         bool useHighTier,
+        bool useEnhancedQuality,
         CancellationToken ct)
     {
         string pixFmt = use10Bit ? "p010le" : "nv12";
@@ -573,7 +589,19 @@ public sealed class HardwareAcceleratorService
 
         if (def.Vendor == GpuVendor.Intel)
         {
-            args.AddRange(["-low_power", useLowPower ? "1" : "0", "-preset", "veryfast", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"]);
+            args.AddRange([
+                "-low_power", useLowPower ? "1" : "0",
+                "-preset", useEnhancedQuality ? "medium" : "veryfast",
+                "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"
+            ]);
+            if (useEnhancedQuality)
+            {
+                args.AddRange(["-extbrc", "1"]);
+                if (def.Family == VideoCodecFamily.Hevc)
+                {
+                    args.AddRange(["-mbbrc", "1", "-scenario", "archive"]);
+                }
+            }
             if (def.Family == VideoCodecFamily.Hevc)
             {
                 args.AddRange(["-profile:v", use10Bit ? "main10" : "main"]);
@@ -585,7 +613,15 @@ public sealed class HardwareAcceleratorService
         }
         else if (def.Vendor == GpuVendor.Nvidia)
         {
-            args.AddRange(["-preset", "p2", "-tune", "hq", "-rc", "vbr", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"]);
+            args.AddRange([
+                "-preset", useEnhancedQuality ? "p4" : "p2",
+                "-tune", "hq", "-rc", "vbr",
+                "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bf", "0", "-refs", "1"
+            ]);
+            if (useEnhancedQuality)
+            {
+                args.AddRange(["-spatial-aq", "1", "-aq-strength", "8"]);
+            }
             if (def.Family == VideoCodecFamily.Hevc)
             {
                 args.AddRange(["-tier", "high", "-profile:v", use10Bit ? "main10" : "main"]);
@@ -602,7 +638,17 @@ public sealed class HardwareAcceleratorService
         }
         else if (def.Vendor == GpuVendor.Amd)
         {
-            args.AddRange(["-usage", "transcoding", "-quality", "speed", "-rc", "vbr_peak", "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf, "-bitdepth", use10Bit ? "10" : "8"]);
+            args.AddRange([
+                "-usage", "transcoding",
+                "-quality", useEnhancedQuality ? "balanced" : "speed",
+                "-rc", "vbr_peak",
+                "-b:v", probeTargetBr, "-maxrate", probeMaxBr, "-bufsize", probeBuf,
+                "-bitdepth", use10Bit ? "10" : "8"
+            ]);
+            if (useEnhancedQuality && def.Family == VideoCodecFamily.Hevc)
+            {
+                args.AddRange(["-vbaq", "1"]);
+            }
             if (def.Family == VideoCodecFamily.Hevc)
             {
                 args.AddRange(["-profile_tier", useHighTier ? "high" : "main", "-profile:v", use10Bit ? "main10" : "main"]);

@@ -37,6 +37,7 @@ public sealed class HardwareEncoderInfo
     public int? PreferredAdapterIndex { get; init; }
     public bool UseLowPower { get; init; } = true;
     public bool SupportsHighTier { get; init; } = true;
+    public bool SupportsEnhancedQuality { get; init; } = true;
     public long DedicatedVramBytes { get; init; }
     public int RecommendedParallelWorkers { get; init; } = 1;
     public int PriorityScore { get; init; }
