@@ -70,57 +70,231 @@ public sealed class PartSplitterAndChapterService
     }
 
     /// <summary>
-    /// 無損快速合併各個 Part 切片，並輸出對應的 5000 字內 YouTube 說明導航文字檔
+    /// 統一計算本任務的實際單 Part 時長上限與容量上限（含 FAT32 3.8 GiB 安全夾限），供滾動合併與最終合併共享一致標準
+    /// </summary>
+    public static (double EffectiveMaxDuration, long EffectiveMaxBytes) ComputeEffectivePartLimits(BoxJob job)
+    {
+        long effectiveMaxBytes = Math.Clamp(job.MaxPartSizeBytes, 1024L * 1024L, BoxJob.SafeHardMaxPartBytes);
+        var outVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
+        if (outVol.IsValid && outVol.IsFat32)
+        {
+            // FAT32 檔案系統單檔硬上限為 4 GiB - 1 Byte，強制夾限至 3.8 GiB 安全切分，杜絕封裝中途因 File too large 失敗！
+            effectiveMaxBytes = Math.Min(effectiveMaxBytes, 3900L * 1024L * 1024L);
+        }
+        double effectiveMaxDuration = Math.Clamp(job.MaxPartDurationSeconds, 2.0, BoxJob.SafeHardMaxPartSeconds);
+        return (effectiveMaxDuration, effectiveMaxBytes);
+    }
+
+    /// <summary>
+    /// 檢查單一 Part 的預估容量投影（與 PlanParts 100% 一致）
+    /// </summary>
+    public static long ProjectPartBytes(long currentBytes, long nextItemBytes) =>
+        (long)((currentBytes + Math.Max(512L, nextItemBytes)) * 1.005) + 4L * 1024L * 1024L;
+
+    /// <summary>
+    /// 為滾動多 Part 封裝鎖定唯一的防撞檔名後綴，確保跨 Part 與斷點續傳後檔名完全一致
+    /// </summary>
+    public string ResolveOrReuseCollisionTag(
+        BoxJob job,
+        QualityPreset preset,
+        int expectedMinParts,
+        HashSet<string> sourcePathsSet,
+        HashSet<string> ownPreviousPaths)
+    {
+        if (job.LockedOutputCollisionTag != null)
+            return job.LockedOutputCollisionTag;
+
+        string rootFolderName = PortableEnvironment.ExtractFolderDisplayTitle(job.SourceFolderPath);
+        string safeBaseName = PortableEnvironment.SanitizeSafeFileName(
+            string.IsNullOrWhiteSpace(job.Title) ? rootFolderName : job.Title,
+            maxTextElements: 100);
+        string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
+        int checkParts = Math.Max(expectedMinParts, 2);
+        int partDigits = Math.Max(2, checkParts.ToString(CultureInfo.InvariantCulture).Length);
+
+        return ResolveNonCollidingSuffix(
+            job.OutputFolderPath,
+            safeBaseName,
+            boxTag,
+            preset.ContainerExtension,
+            checkParts,
+            partDigits,
+            sourcePathsSet,
+            ownPreviousPaths,
+            checkAlsoSinglePart: expectedMinParts <= 1);
+    }
+
+    /// <summary>
+    /// 滾動分 Part 封裝（邊轉碼、邊合併單一已滿 Part）：
+    /// 立即將已連續完成的單一 Part 切片無損封裝至最終輸出檔並通過 256GB / 12小時 Post-Merge Gatekeeper 驗證，
+    /// 由呼叫端寫入持久化檢查點後立即刪除本 Part 切片暫存，大幅降低巨型典藏箱所需的暫存硬碟空間！
+    /// </summary>
+    public async Task<List<PartResult>> AssembleRollingPartBucketAsync(
+        BoxJob job,
+        QualityPreset preset,
+        string jobSegmentDir,
+        IReadOnlyList<MediaItem> bucketItems,
+        int startingPartNumber,
+        string collisionTag,
+        bool hasAnySubfoldersInRoot,
+        IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (bucketItems.Count == 0)
+            return [];
+
+        var (effectiveMaxDuration, effectiveMaxBytes) = ComputeEffectivePartLimits(job);
+        Directory.CreateDirectory(PortableEnvironment.ToExtendedSyntaxPath(job.OutputFolderPath));
+
+        string rootFolderName = PortableEnvironment.ExtractFolderDisplayTitle(job.SourceFolderPath);
+        string safeBaseName = PortableEnvironment.SanitizeSafeFileName(
+            string.IsNullOrWhiteSpace(job.Title) ? rootFolderName : job.Title,
+            maxTextElements: 100);
+        string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
+
+        var sizeSafeItems = await SplitOversizedSingleSegmentsIfNeededAsync(
+            bucketItems.ToList(), preset, jobSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct).ConfigureAwait(false);
+        var planned = PlanParts(sizeSafeItems, effectiveMaxDuration, effectiveMaxBytes);
+        var dynamicBuckets = planned.Select(p => p.Items).ToList();
+
+        var produced = new List<PartResult>(dynamicBuckets.Count);
+        int currentPartNo = startingPartNumber;
+        int bucketIdx = 0;
+
+        while (bucketIdx < dynamicBuckets.Count)
+        {
+            ct.ThrowIfCancellationRequested();
+            List<MediaItem> bucket = dynamicBuckets[bucketIdx];
+
+            var (tempVideoPath, actualBytes, actualDur, splitOccurred) = await MergeAndGatekeepSingleBucketAsync(
+                job, preset, jobSegmentDir, dynamicBuckets, bucketIdx, currentPartNo,
+                Math.Max(currentPartNo + 1, startingPartNumber + dynamicBuckets.Count),
+                effectiveMaxDuration, effectiveMaxBytes, progress, ct).ConfigureAwait(false);
+
+            if (splitOccurred)
+            {
+                continue;
+            }
+
+            try
+            {
+                int partDigits = Math.Max(2, currentPartNo.ToString(CultureInfo.InvariantCulture).Length);
+                string stem = $"{safeBaseName}_{boxTag}箱{collisionTag}_Part{currentPartNo.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}";
+                string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
+                string finalDescPath = Path.Combine(job.OutputFolderPath, stem + "_YouTube說明導航.txt");
+
+                MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
+
+                int interimTotal = Math.Max(2, currentPartNo);
+                string ytDescription = GenerateYouTubeDescription(
+                    boxTitle: safeBaseName,
+                    rootFolderDisplayName: rootFolderName,
+                    partNumber: currentPartNo,
+                    totalParts: interimTotal,
+                    partItems: bucket,
+                    useSubfolderMode: hasAnySubfoldersInRoot,
+                    actualPartDurationSeconds: actualDur);
+
+                PortableEnvironment.AtomicWriteAllText(finalDescPath, ytDescription);
+
+                produced.Add(new PartResult
+                {
+                    PartNumber = currentPartNo,
+                    TotalParts = interimTotal,
+                    VideoOutputPath = finalVideoPath,
+                    DescriptionOutputPath = finalDescPath,
+                    FileSizeBytes = actualBytes,
+                    TotalDurationSeconds = actualDur,
+                    ItemCount = bucket.Count,
+                    FirstItemIndex = bucket[0].Index,
+                    LastItemIndex = bucket[^1].Index,
+                    EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
+                    LatestCaptureTime = bucket.Max(x => x.CaptureTime),
+                    YouTubeDescription = ytDescription
+                });
+
+                currentPartNo++;
+                bucketIdx++;
+            }
+            catch
+            {
+                SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
+                throw;
+            }
+        }
+
+        return produced;
+    }
+
+    /// <summary>
+    /// 無損快速合併各個 Part 切片（支援無縫銜接滾動已完成 Part，且多 Part 時每合併完一卷即刻透過回呼釋放該卷切片空間），
+    /// 並於全部分卷就緒後統一對齊 Part X / 共 N 集之 5000 字內 YouTube 說明導航文字檔。
     /// </summary>
     public async Task<List<PartResult>> AssembleAllPartsAsync(
         BoxJob job,
         QualityPreset preset,
         string jobSegmentDir,
         IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<PartResult, IReadOnlyList<MediaItem>, Task>? onIncrementalPartFinalizedAsync = null)
     {
-        var completedItems = job.Items
+        var allCompletedItems = job.Items
             .Where(x => x.Status == SegmentStatus.Completed)
             .OrderBy(x => x.Index)
             .ToList();
 
-        if (completedItems.Count == 0)
+        if (allCompletedItems.Count == 0)
         {
             throw new InvalidOperationException("沒有已完成的媒體切片可供封裝。");
         }
 
-        long effectiveMaxBytes = Math.Clamp(job.MaxPartSizeBytes, 1024L * 1024L, BoxJob.SafeHardMaxPartBytes);
-        var initialOutVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
-        if (initialOutVol.IsValid && initialOutVol.IsFat32)
+        // 找出滾動階段已產出且實體檔案仍在磁碟上之既有 Part
+        var existingRollingParts = job.Parts
+            .Where(p => !string.IsNullOrWhiteSpace(p.VideoOutputPath) &&
+                        File.Exists(PortableEnvironment.ToExtendedSyntaxPath(p.VideoOutputPath)) &&
+                        new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(p.VideoOutputPath)).Length > SegmentTranscoderService.MinValidSegmentBytes)
+            .OrderBy(p => p.PartNumber)
+            .ToList();
+
+        // 驗證是否為有效滾動前綴（項目已標記 SegmentCleanedAfterPartMerge 且檔案存在）
+        var coveredByRolling = new HashSet<int>();
+        foreach (PartResult rp in existingRollingParts)
         {
-            // FAT32 檔案系統單檔硬上限為 4 GiB - 1 Byte，強制夾限至 3.8 GiB 安全切分，杜絕封裝中途因 File too large 失敗！
-            effectiveMaxBytes = Math.Min(effectiveMaxBytes, 3900L * 1024L * 1024L);
+            bool hasCleanedItems = allCompletedItems.Any(i => i.Index >= rp.FirstItemIndex && i.Index <= rp.LastItemIndex && i.SegmentCleanedAfterPartMerge);
+            if (!hasCleanedItems)
+            {
+                // 若為舊版完整完成後重新重試產生的 Parts（切片皆仍在磁碟且未滾動清理），改走標準全量重併
+                existingRollingParts.Clear();
+                coveredByRolling.Clear();
+                break;
+            }
+            for (int idx = rp.FirstItemIndex; idx <= rp.LastItemIndex; idx++)
+                coveredByRolling.Add(idx);
         }
-        double effectiveMaxDuration = Math.Clamp(job.MaxPartDurationSeconds, 2.0, BoxJob.SafeHardMaxPartSeconds);
+
+        var remainingItems = existingRollingParts.Count > 0
+            ? allCompletedItems.Where(x => !coveredByRolling.Contains(x.Index)).ToList()
+            : allCompletedItems;
+
+        var (effectiveMaxDuration, effectiveMaxBytes) = ComputeEffectivePartLimits(job);
 
         CleanupTransientMergeArtifacts(jobSegmentDir, job.OutputFolderPath, job.JobId);
 
         try
         {
-            // 若單一已轉碼切片實際體積超過單 Part 容量或實際時長超過單 Part 時長（如無標頭 15h .ts），自動以 -f segment 無損關鍵幀切分！
-            var sizeSafeItems = await SplitOversizedSingleSegmentsIfNeededAsync(
-                completedItems, preset, jobSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct).ConfigureAwait(false);
-
-            bool hasAnySubfoldersInRoot = sizeSafeItems.Any(x => !string.IsNullOrWhiteSpace(x.FirstLevelSubfolder));
-            var initialPlanned = PlanParts(sizeSafeItems, effectiveMaxDuration, effectiveMaxBytes);
-            var dynamicBuckets = initialPlanned.Select(p => p.Items).ToList();
-
+            bool hasAnySubfoldersInRoot = allCompletedItems.Any(x => !string.IsNullOrWhiteSpace(x.FirstLevelSubfolder));
             Directory.CreateDirectory(PortableEnvironment.ToExtendedSyntaxPath(job.OutputFolderPath));
+
             string rootFolderName = PortableEnvironment.ExtractFolderDisplayTitle(job.SourceFolderPath);
             string safeBaseName = PortableEnvironment.SanitizeSafeFileName(
                 string.IsNullOrWhiteSpace(job.Title) ? rootFolderName : job.Title,
                 maxTextElements: 100);
+            string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
 
             var sourcePathsSet = new HashSet<string>(
-                job.Items.Select(i => NormalizeCleanFullPath(i.FullPath)),
+                job.Items.Select(i => i.IsInsideContainer ? NormalizeCleanFullPath(i.ContainerSourcePath) : NormalizeCleanFullPath(i.FullPath)),
                 StringComparer.OrdinalIgnoreCase);
 
-            // 收集本任務先前「自身」產出過的舊 Part 路徑白名單（絕不誤刪其他任務產出之檔案！）
             var ownPreviousPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (PartResult oldPart in job.Parts)
             {
@@ -130,209 +304,258 @@ public sealed class PartSplitterAndChapterService
                     ownPreviousPaths.Add(NormalizeCleanFullPath(oldPart.DescriptionOutputPath));
             }
 
-            string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
+            var finalParts = new List<PartResult>(existingRollingParts);
             var writtenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var stagedOutputs = new List<(List<MediaItem> Items, string TempMergedVideoPath, long FileSize, double ActualDuration)>();
-
-            // 第一階段：合併所有 Part 並透過 Post-Merge Gatekeeper 驗證實際輸出絕不超過 YouTube 256GB / 12小時硬上限！
-            int bucketIdx = 0;
-            while (bucketIdx < dynamicBuckets.Count)
+            foreach (PartResult rp in existingRollingParts)
             {
-                ct.ThrowIfCancellationRequested();
+                if (!string.IsNullOrWhiteSpace(rp.VideoOutputPath))
+                    writtenPaths.Add(NormalizeCleanFullPath(rp.VideoOutputPath));
+                if (!string.IsNullOrWhiteSpace(rp.DescriptionOutputPath))
+                    writtenPaths.Add(NormalizeCleanFullPath(rp.DescriptionOutputPath));
+            }
 
-                List<MediaItem> bucket = dynamicBuckets[bucketIdx];
-                int displayPartNo = bucketIdx + 1;
-                int displayTotal = dynamicBuckets.Count;
+            if (remainingItems.Count > 0)
+            {
+                var sizeSafeItems = await SplitOversizedSingleSegmentsIfNeededAsync(
+                    remainingItems, preset, jobSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct).ConfigureAwait(false);
 
-                // 執行期磁碟空間檢查：確保輸出磁碟夠寫入本 Part
-                long bucketEstBytes = bucket.Sum(x => Math.Max(512L, x.EncodedSizeBytes));
-                var outVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
-                if (outVol.IsValid && outVol.AvailableFreeBytes < (long)(bucketEstBytes * 1.01) + CriticalLowDiskBytes)
+                var initialPlanned = PlanParts(sizeSafeItems, effectiveMaxDuration, effectiveMaxBytes);
+                var dynamicBuckets = initialPlanned.Select(p => p.Items).ToList();
+
+                int projectedTotalParts = existingRollingParts.Count + dynamicBuckets.Count;
+                bool isMultiPartOutput = projectedTotalParts > 1;
+                string collisionTag = job.LockedOutputCollisionTag ?? ResolveNonCollidingSuffix(
+                    job.OutputFolderPath,
+                    safeBaseName,
+                    boxTag,
+                    preset.ContainerExtension,
+                    Math.Max(projectedTotalParts, 2),
+                    Math.Max(2, projectedTotalParts.ToString(CultureInfo.InvariantCulture).Length),
+                    sourcePathsSet,
+                    ownPreviousPaths,
+                    checkAlsoSinglePart: !isMultiPartOutput);
+
+                bool canImmediateFinalizeAndClean = isMultiPartOutput && job.CleanCacheOnComplete && job.FailedItems == 0;
+                int nextPartNo = existingRollingParts.Count + 1;
+                int bucketIdx = 0;
+
+                if (canImmediateFinalizeAndClean)
                 {
-                    double freeGb = outVol.AvailableFreeBytes / 1_000_000_000.0;
-                    double needGb = ((long)(bucketEstBytes * 1.01) + CriticalLowDiskBytes) / 1_000_000_000.0;
-                    throw new LowDiskAutoPauseException(
-                        $"輸出磁碟 ({outVol.VolumeRoot}) 在封裝第 {displayPartNo} 卷時空間不足（剩餘 {freeGb:F2} GB，需至少 {needGb:F2} GB），已自動暫停並完整保存所有切片！");
-                }
-
-                progress?.Report((displayPartNo, displayTotal, $"正在無損封裝第 {displayPartNo}/{displayTotal} 部箱子 ({bucket.Count} 個項目)..."));
-
-                string tempVideoPath = Path.Combine(job.OutputFolderPath, $".merging_{job.JobId}_s{bucketIdx:D4}_{Guid.NewGuid().ToString("N")[..6]}{preset.ContainerExtension}");
-                string concatListPath = Path.Combine(jobSegmentDir, $"concat_part_{bucketIdx:D4}.txt");
-
-                var concatSb = new StringBuilder();
-                foreach (MediaItem seg in bucket)
-                {
-                    string segFullPath = Path.Combine(jobSegmentDir, seg.SegmentFileName);
-                    string segUrl = PortableEnvironment.ToFfmpegFileUrl(segFullPath);
-                    string escaped = segUrl.Replace("'", "'\\''");
-                    concatSb.Append("file '").Append(escaped).Append('\'').Append('\n');
-                }
-                PortableEnvironment.AtomicWriteAllText(concatListPath, concatSb.ToString());
-
-                var mergeArgs = new List<string>
-                {
-                    "-y", "-hide_banner", "-loglevel", "error",
-                    "-f", "concat",
-                    "-safe", "0",
-                    "-protocol_whitelist", "file,crypto,data",
-                    "-i", PortableEnvironment.ToFfmpegFileUrl(concatListPath),
-                    "-c", "copy"
-                };
-
-                if (preset.ContainerExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
-                    preset.ContainerExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase))
-                {
-                    mergeArgs.AddRange(["-movflags", "+faststart"]);
-                }
-
-                mergeArgs.Add(PortableEnvironment.ToFfmpegFileUrl(tempVideoPath));
-
-                var mergeRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, mergeArgs, ct)
-                    .ConfigureAwait(false);
-                string extTempVideo = PortableEnvironment.ToExtendedSyntaxPath(tempVideoPath);
-
-                if (mergeRes.ExitCode != 0 || !File.Exists(extTempVideo))
-                {
-                    SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
-                    var postFailVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
-                    if (postFailVol.IsValid && postFailVol.AvailableFreeBytes < CriticalLowDiskBytes)
+                    // 多 Part 即時釋放模式：每合併完一卷箱子即刻移至最終路徑、寫入檢查點並清除本卷切片暫存，無須等待全部分卷才釋放空間！
+                    while (bucketIdx < dynamicBuckets.Count)
                     {
-                        double freeGb = postFailVol.AvailableFreeBytes / 1_000_000_000.0;
-                        throw new LowDiskAutoPauseException(
-                            $"輸出磁碟 ({postFailVol.VolumeRoot}) 空間已耗盡（剩餘 {freeGb:F2} GB），已自動暫停並完整保存所有切片！");
-                    }
-                    throw new InvalidOperationException($"Part {displayPartNo} 無損封裝失敗：{mergeRes.StandardError}");
-                }
+                        ct.ThrowIfCancellationRequested();
+                        List<MediaItem> bucket = dynamicBuckets[bucketIdx];
+                        int estTotal = existingRollingParts.Count + dynamicBuckets.Count;
 
-                long actualBytes = new FileInfo(extTempVideo).Length;
-                double actualDur = await SegmentTranscoderService.ProbeMaxDurationSecondsAsync(tempVideoPath, ct, timeoutMs: 30000).ConfigureAwait(false);
-                if (actualDur <= 0.05)
-                {
-                    actualDur = bucket.Sum(x => Math.Max(0.05, x.EncodedDurationSeconds));
-                }
+                        var (tempVideoPath, actualBytes, actualDur, splitOccurred) = await MergeAndGatekeepSingleBucketAsync(
+                            job, preset, jobSegmentDir, dynamicBuckets, bucketIdx, nextPartNo, estTotal,
+                            effectiveMaxDuration, effectiveMaxBytes, progress, ct).ConfigureAwait(false);
 
-                // Post-Merge Gatekeeper：若實際合併後超過 YouTube 256,000,000,000 Bytes 或 >= 43,195 秒 (11h59m55s)，自動重切！
-                bool exceededHardLimit = actualBytes >= BoxJob.YouTubeHardLimitBytes || actualDur >= (BoxJob.YouTubeHardLimitSeconds - 5.0);
-                if (exceededHardLimit)
-                {
-                    SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
-                    if (bucket.Count >= 2)
-                    {
-                        int mid = bucket.Count / 2;
-                        var firstHalf = bucket.Take(mid).ToList();
-                        var secondHalf = bucket.Skip(mid).ToList();
-                        dynamicBuckets[bucketIdx] = firstHalf;
-                        dynamicBuckets.Insert(bucketIdx + 1, secondHalf);
-                        continue;
-                    }
-                    else
-                    {
-                        // 單一項目超限：更新真實大小與時長後強制執行關鍵幀對半切分！
-                        MediaItem single = bucket[0];
-                        single.EncodedSizeBytes = Math.Max(single.EncodedSizeBytes, actualBytes);
-                        single.EncodedDurationSeconds = Math.Max(single.EncodedDurationSeconds, actualDur);
-                        var forcedSubs = await SplitSingleSegmentByKeyframesAsync(
-                            single,
-                            preset,
-                            jobSegmentDir,
-                            singleMaxBytes: Math.Min(effectiveMaxBytes, BoxJob.SafeHardMaxPartBytes) / 2,
-                            singleMaxDuration: Math.Min(effectiveMaxDuration, BoxJob.SafeHardMaxPartSeconds) / 2,
-                            depth: 0,
-                            ct).ConfigureAwait(false);
-
-                        if (forcedSubs.Count >= 2)
-                        {
-                            int mid = forcedSubs.Count / 2;
-                            dynamicBuckets[bucketIdx] = forcedSubs.Take(mid).ToList();
-                            dynamicBuckets.Insert(bucketIdx + 1, forcedSubs.Skip(mid).ToList());
+                        if (splitOccurred)
                             continue;
+
+                        try
+                        {
+                            int partDigits = Math.Max(2, Math.Max(estTotal, nextPartNo).ToString(CultureInfo.InvariantCulture).Length);
+                            string stem = $"{safeBaseName}_{boxTag}箱{collisionTag}_Part{nextPartNo.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}";
+                            string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
+                            string finalDescPath = Path.Combine(job.OutputFolderPath, stem + "_YouTube說明導航.txt");
+
+                            MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
+
+                            string ytDesc = GenerateYouTubeDescription(
+                                safeBaseName, rootFolderName, nextPartNo, estTotal, bucket, hasAnySubfoldersInRoot, actualDur);
+                            PortableEnvironment.AtomicWriteAllText(finalDescPath, ytDesc);
+
+                            var partResult = new PartResult
+                            {
+                                PartNumber = nextPartNo,
+                                TotalParts = estTotal,
+                                VideoOutputPath = finalVideoPath,
+                                DescriptionOutputPath = finalDescPath,
+                                FileSizeBytes = actualBytes,
+                                TotalDurationSeconds = actualDur,
+                                ItemCount = bucket.Count,
+                                FirstItemIndex = bucket[0].Index,
+                                LastItemIndex = bucket[^1].Index,
+                                EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
+                                LatestCaptureTime = bucket.Max(x => x.CaptureTime),
+                                YouTubeDescription = ytDesc
+                            };
+
+                            finalParts.Add(partResult);
+                            writtenPaths.Add(NormalizeCleanFullPath(finalVideoPath));
+                            writtenPaths.Add(NormalizeCleanFullPath(finalDescPath));
+
+                            if (onIncrementalPartFinalizedAsync != null)
+                            {
+                                await onIncrementalPartFinalizedAsync(partResult, bucket).ConfigureAwait(false);
+                            }
+
+                            nextPartNo++;
+                            bucketIdx++;
                         }
-                        throw new InvalidOperationException($"單一媒體項目 ({single.FileName}) 超過 YouTube 256GB / 12小時上限且無足夠關鍵幀可供無損切分。");
+                        catch
+                        {
+                            SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
+                            throw;
+                        }
+                    }
+                }
+                else
+                {
+                    // 單 Part 或保留快取模式（維持原有原子暫存與兩階段移動邏輯）
+                    var stagedOutputs = new List<(List<MediaItem> Items, string TempMergedVideoPath, long FileSize, double ActualDuration)>();
+                    while (bucketIdx < dynamicBuckets.Count)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        List<MediaItem> bucket = dynamicBuckets[bucketIdx];
+                        int displayPartNo = existingRollingParts.Count + bucketIdx + 1;
+                        int displayTotal = existingRollingParts.Count + dynamicBuckets.Count;
+
+                        var (tempVideoPath, actualBytes, actualDur, splitOccurred) = await MergeAndGatekeepSingleBucketAsync(
+                            job, preset, jobSegmentDir, dynamicBuckets, bucketIdx, displayPartNo, displayTotal,
+                            effectiveMaxDuration, effectiveMaxBytes, progress, ct).ConfigureAwait(false);
+
+                        if (splitOccurred)
+                            continue;
+
+                        stagedOutputs.Add((bucket, tempVideoPath, actualBytes, actualDur));
+                        bucketIdx++;
+                    }
+
+                    int finalTotalParts = existingRollingParts.Count + stagedOutputs.Count;
+                    int partDigits = Math.Max(2, finalTotalParts.ToString(CultureInfo.InvariantCulture).Length);
+
+                    string finalCollisionTag = job.LockedOutputCollisionTag ?? ResolveNonCollidingSuffix(
+                        job.OutputFolderPath,
+                        safeBaseName,
+                        boxTag,
+                        preset.ContainerExtension,
+                        finalTotalParts,
+                        partDigits,
+                        sourcePathsSet,
+                        ownPreviousPaths,
+                        checkAlsoSinglePart: finalTotalParts <= 1);
+
+                    try
+                    {
+                        for (int i = 0; i < stagedOutputs.Count; i++)
+                        {
+                            var staged = stagedOutputs[i];
+                            int partNo = existingRollingParts.Count + i + 1;
+                            string partSuffix = finalTotalParts > 1
+                                ? $"_Part{partNo.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}"
+                                : string.Empty;
+
+                            string stem = $"{safeBaseName}_{boxTag}箱{finalCollisionTag}{partSuffix}";
+                            string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
+                            string finalDescPath = Path.Combine(job.OutputFolderPath, stem + "_YouTube說明導航.txt");
+
+                            MoveFileExtendedWithRetry(staged.TempMergedVideoPath, finalVideoPath);
+
+                            string ytDescription = GenerateYouTubeDescription(
+                                boxTitle: safeBaseName,
+                                rootFolderDisplayName: rootFolderName,
+                                partNumber: partNo,
+                                totalParts: finalTotalParts,
+                                partItems: staged.Items,
+                                useSubfolderMode: hasAnySubfoldersInRoot,
+                                actualPartDurationSeconds: staged.ActualDuration);
+
+                            PortableEnvironment.AtomicWriteAllText(finalDescPath, ytDescription);
+
+                            writtenPaths.Add(NormalizeCleanFullPath(finalVideoPath));
+                            writtenPaths.Add(NormalizeCleanFullPath(finalDescPath));
+
+                            finalParts.Add(new PartResult
+                            {
+                                PartNumber = partNo,
+                                TotalParts = finalTotalParts,
+                                VideoOutputPath = finalVideoPath,
+                                DescriptionOutputPath = finalDescPath,
+                                FileSizeBytes = staged.FileSize,
+                                TotalDurationSeconds = staged.ActualDuration,
+                                ItemCount = staged.Items.Count,
+                                FirstItemIndex = staged.Items[0].Index,
+                                LastItemIndex = staged.Items[^1].Index,
+                                EarliestCaptureTime = staged.Items.Min(x => x.CaptureTime),
+                                LatestCaptureTime = staged.Items.Max(x => x.CaptureTime),
+                                YouTubeDescription = ytDescription
+                            });
+                        }
+                    }
+                    finally
+                    {
+                        foreach (var staged in stagedOutputs)
+                        {
+                            SegmentTranscoderService.SafeDeleteFile(staged.TempMergedVideoPath);
+                        }
+                    }
+                }
+            }
+
+            // 統一校正全部 Part 的最終總集數 (Part X / 共 M 集)、補齊 3 位數檔名（若超過 99 集）並重新產生精確 YouTube 說明導航
+            int finalTotal = finalParts.Count;
+            int finalDigits = Math.Max(2, finalTotal.ToString(CultureInfo.InvariantCulture).Length);
+            string effectiveCollision = job.LockedOutputCollisionTag ?? string.Empty;
+
+            for (int i = 0; i < finalTotal; i++)
+            {
+                PartResult pr = finalParts[i];
+                pr.PartNumber = i + 1;
+                bool needsDescRefresh = pr.TotalParts != finalTotal;
+                pr.TotalParts = finalTotal;
+
+                // 若總集數 >= 100 而前期滾動檔名為 2 位數 (_Part01)，無損更名為 3 位數 (_Part001)
+                if (finalTotal > 1 && finalDigits > 2 && !string.IsNullOrWhiteSpace(pr.VideoOutputPath))
+                {
+                    string expectedPartTag = $"_Part{pr.PartNumber.ToString($"D{finalDigits}", CultureInfo.InvariantCulture)}";
+                    if (!Path.GetFileNameWithoutExtension(pr.VideoOutputPath).EndsWith(expectedPartTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string newStem = $"{safeBaseName}_{boxTag}箱{effectiveCollision}{expectedPartTag}";
+                        string newVid = Path.Combine(job.OutputFolderPath, newStem + preset.ContainerExtension);
+                        string newDesc = Path.Combine(job.OutputFolderPath, newStem + "_YouTube說明導航.txt");
+                        if (File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.VideoOutputPath)))
+                        {
+                            MoveFileExtendedWithRetry(pr.VideoOutputPath, newVid);
+                            pr.VideoOutputPath = newVid;
+                        }
+                        if (!string.IsNullOrWhiteSpace(pr.DescriptionOutputPath) &&
+                            File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.DescriptionOutputPath)))
+                        {
+                            SegmentTranscoderService.SafeDeleteFile(pr.DescriptionOutputPath);
+                        }
+                        pr.DescriptionOutputPath = newDesc;
+                        needsDescRefresh = true;
                     }
                 }
 
-                // 若本 bucket 內含有臨時切出的 seg_*_sub* 子切片，一旦合併通過 Gatekeeper 即可立即刪除子切片釋放峰值空間（原始 seg_XXXXXX 仍保留）
-                foreach (MediaItem seg in bucket)
+                if (needsDescRefresh && !string.IsNullOrWhiteSpace(pr.DescriptionOutputPath))
                 {
-                    if (seg.SegmentFileName.Contains("_sub", StringComparison.OrdinalIgnoreCase))
+                    var partItems = allCompletedItems
+                        .Where(x => x.Index >= pr.FirstItemIndex && x.Index <= pr.LastItemIndex)
+                        .ToList();
+                    if (partItems.Count > 0)
                     {
-                        SegmentTranscoderService.SafeDeleteFile(Path.Combine(jobSegmentDir, seg.SegmentFileName));
+                        string refreshedDesc = GenerateYouTubeDescription(
+                            boxTitle: safeBaseName,
+                            rootFolderDisplayName: rootFolderName,
+                            partNumber: pr.PartNumber,
+                            totalParts: finalTotal,
+                            partItems: partItems,
+                            useSubfolderMode: hasAnySubfoldersInRoot,
+                            actualPartDurationSeconds: pr.TotalDurationSeconds);
+                        PortableEnvironment.AtomicWriteAllText(pr.DescriptionOutputPath, refreshedDesc);
+                        pr.YouTubeDescription = refreshedDesc;
                     }
                 }
 
-                stagedOutputs.Add((bucket, tempVideoPath, actualBytes, actualDur));
-                bucketIdx++;
-            }
-
-            // 第二階段：確定最終總 Part 數後，計算防撞後綴（絕不覆蓋來源檔或其他任務已產出之同名箱子檔！）
-            int finalTotalParts = stagedOutputs.Count;
-            int partDigits = Math.Max(2, finalTotalParts.ToString(CultureInfo.InvariantCulture).Length);
-            var results = new List<PartResult>(finalTotalParts);
-
-            string collisionTag = ResolveNonCollidingSuffix(
-                job.OutputFolderPath,
-                safeBaseName,
-                boxTag,
-                preset.ContainerExtension,
-                finalTotalParts,
-                partDigits,
-                sourcePathsSet,
-                ownPreviousPaths);
-
-            try
-            {
-                for (int i = 0; i < finalTotalParts; i++)
-                {
-                    var staged = stagedOutputs[i];
-                    int partNo = i + 1;
-                    string partSuffix = finalTotalParts > 1
-                        ? $"_Part{partNo.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}"
-                        : string.Empty;
-
-                    string stem = $"{safeBaseName}_{boxTag}箱{collisionTag}{partSuffix}";
-                    string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
-                    string finalDescPath = Path.Combine(job.OutputFolderPath, stem + "_YouTube說明導航.txt");
-
-                    MoveFileExtendedWithRetry(staged.TempMergedVideoPath, finalVideoPath);
-
-                    string ytDescription = GenerateYouTubeDescription(
-                        boxTitle: safeBaseName,
-                        rootFolderDisplayName: rootFolderName,
-                        partNumber: partNo,
-                        totalParts: finalTotalParts,
-                        partItems: staged.Items,
-                        useSubfolderMode: hasAnySubfoldersInRoot,
-                        actualPartDurationSeconds: staged.ActualDuration);
-
-                    PortableEnvironment.AtomicWriteAllText(finalDescPath, ytDescription);
-
-                    writtenPaths.Add(NormalizeCleanFullPath(finalVideoPath));
-                    writtenPaths.Add(NormalizeCleanFullPath(finalDescPath));
-
-                    results.Add(new PartResult
-                    {
-                        PartNumber = partNo,
-                        TotalParts = finalTotalParts,
-                        VideoOutputPath = finalVideoPath,
-                        DescriptionOutputPath = finalDescPath,
-                        FileSizeBytes = staged.FileSize,
-                        TotalDurationSeconds = staged.ActualDuration,
-                        ItemCount = staged.Items.Count,
-                        FirstItemIndex = staged.Items[0].Index,
-                        LastItemIndex = staged.Items[^1].Index,
-                        EarliestCaptureTime = staged.Items.Min(x => x.CaptureTime),
-                        LatestCaptureTime = staged.Items.Max(x => x.CaptureTime),
-                        YouTubeDescription = ytDescription
-                    });
-                }
-            }
-            finally
-            {
-                foreach (var staged in stagedOutputs)
-                {
-                    SegmentTranscoderService.SafeDeleteFile(staged.TempMergedVideoPath);
-                }
+                if (!string.IsNullOrWhiteSpace(pr.VideoOutputPath))
+                    writtenPaths.Add(NormalizeCleanFullPath(pr.VideoOutputPath));
+                if (!string.IsNullOrWhiteSpace(pr.DescriptionOutputPath))
+                    writtenPaths.Add(NormalizeCleanFullPath(pr.DescriptionOutputPath));
             }
 
             // 僅刪除本任務自身先前產出過（位於 ownPreviousPaths 白名單內）且不在本次新產出清單內的舊檔案，100% 不誤傷其他任務成品！
@@ -344,12 +567,151 @@ public sealed class PartSplitterAndChapterService
                 }
             }
 
-            return results;
+            return finalParts;
         }
         finally
         {
             CleanupTransientMergeArtifacts(jobSegmentDir, job.OutputFolderPath, job.JobId);
         }
+    }
+
+    private static async Task<(string TempVideoPath, long ActualBytes, double ActualDuration, bool SplitOccurred)> MergeAndGatekeepSingleBucketAsync(
+        BoxJob job,
+        QualityPreset preset,
+        string jobSegmentDir,
+        List<List<MediaItem>> dynamicBuckets,
+        int bucketIdx,
+        int displayPartNo,
+        int displayTotal,
+        double effectiveMaxDuration,
+        long effectiveMaxBytes,
+        IProgress<(int CurrentPart, int TotalParts, string Message)>? progress,
+        CancellationToken ct)
+    {
+        List<MediaItem> bucket = dynamicBuckets[bucketIdx];
+
+        // 執行期磁碟空間檢查：僅需確認夠寫入「當前這一卷 Part」（不再強迫預留全部分卷加總空間！）
+        long bucketEstBytes = bucket.Sum(x => Math.Max(512L, x.EncodedSizeBytes));
+        var outVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
+        if (outVol.IsValid && outVol.AvailableFreeBytes < (long)(bucketEstBytes * 1.01) + CriticalLowDiskBytes)
+        {
+            double freeGb = outVol.AvailableFreeBytes / 1_000_000_000.0;
+            double needGb = ((long)(bucketEstBytes * 1.01) + CriticalLowDiskBytes) / 1_000_000_000.0;
+            throw new LowDiskAutoPauseException(
+                $"輸出磁碟 ({outVol.VolumeRoot}) 在封裝第 {displayPartNo} 卷時空間不足（剩餘 {freeGb:F2} GB，需至少 {needGb:F2} GB），已自動暫停並完整保存所有切片！");
+        }
+
+        progress?.Report((displayPartNo, displayTotal, $"正在無損封裝第 {displayPartNo}/{displayTotal} 部箱子 ({bucket.Count} 個項目)..."));
+
+        string tempVideoPath = Path.Combine(job.OutputFolderPath, $".merging_{job.JobId}_p{displayPartNo:D4}_{Guid.NewGuid().ToString("N")[..6]}{preset.ContainerExtension}");
+        string concatListPath = Path.Combine(jobSegmentDir, $"concat_part_{displayPartNo:D4}_{Guid.NewGuid().ToString("N")[..6]}.txt");
+
+        var concatSb = new StringBuilder();
+        foreach (MediaItem seg in bucket)
+        {
+            string segFullPath = Path.Combine(jobSegmentDir, seg.SegmentFileName);
+            string segUrl = PortableEnvironment.ToFfmpegFileUrl(segFullPath);
+            string escaped = segUrl.Replace("'", "'\\''");
+            concatSb.Append("file '").Append(escaped).Append('\'').Append('\n');
+        }
+        PortableEnvironment.AtomicWriteAllText(concatListPath, concatSb.ToString());
+
+        var mergeArgs = new List<string>
+        {
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "concat",
+            "-safe", "0",
+            "-protocol_whitelist", "file,crypto,data",
+            "-i", PortableEnvironment.ToFfmpegFileUrl(concatListPath),
+            "-c", "copy"
+        };
+
+        if (preset.ContainerExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+            preset.ContainerExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase))
+        {
+            mergeArgs.AddRange(["-movflags", "+faststart"]);
+        }
+
+        mergeArgs.Add(PortableEnvironment.ToFfmpegFileUrl(tempVideoPath));
+
+        ProcessRunResult mergeRes;
+        try
+        {
+            mergeRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, mergeArgs, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            SegmentTranscoderService.SafeDeleteFile(concatListPath);
+        }
+
+        string extTempVideo = PortableEnvironment.ToExtendedSyntaxPath(tempVideoPath);
+        if (mergeRes.ExitCode != 0 || !File.Exists(extTempVideo))
+        {
+            SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
+            var postFailVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
+            if (postFailVol.IsValid && postFailVol.AvailableFreeBytes < CriticalLowDiskBytes)
+            {
+                double freeGb = postFailVol.AvailableFreeBytes / 1_000_000_000.0;
+                throw new LowDiskAutoPauseException(
+                    $"輸出磁碟 ({postFailVol.VolumeRoot}) 空間已耗盡（剩餘 {freeGb:F2} GB），已自動暫停並完整保存所有切片！");
+            }
+            throw new InvalidOperationException($"Part {displayPartNo} 無損封裝失敗：{mergeRes.StandardError}");
+        }
+
+        long actualBytes = new FileInfo(extTempVideo).Length;
+        double actualDur = await SegmentTranscoderService.ProbeMaxDurationSecondsAsync(tempVideoPath, ct, timeoutMs: 30000).ConfigureAwait(false);
+        if (actualDur <= 0.05)
+        {
+            actualDur = bucket.Sum(x => Math.Max(0.05, x.EncodedDurationSeconds));
+        }
+
+        // Post-Merge Gatekeeper：若實際合併後超過 YouTube 256,000,000,000 Bytes 或 >= 43,195 秒 (11h59m55s)，自動重切！
+        bool exceededHardLimit = actualBytes >= BoxJob.YouTubeHardLimitBytes || actualDur >= (BoxJob.YouTubeHardLimitSeconds - 5.0);
+        if (exceededHardLimit)
+        {
+            SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
+            if (bucket.Count >= 2)
+            {
+                int mid = bucket.Count / 2;
+                dynamicBuckets[bucketIdx] = bucket.Take(mid).ToList();
+                dynamicBuckets.Insert(bucketIdx + 1, bucket.Skip(mid).ToList());
+                return (string.Empty, 0, 0, true);
+            }
+            else
+            {
+                MediaItem single = bucket[0];
+                single.EncodedSizeBytes = Math.Max(single.EncodedSizeBytes, actualBytes);
+                single.EncodedDurationSeconds = Math.Max(single.EncodedDurationSeconds, actualDur);
+                var forcedSubs = await SplitSingleSegmentByKeyframesAsync(
+                    single,
+                    preset,
+                    jobSegmentDir,
+                    singleMaxBytes: Math.Min(effectiveMaxBytes, BoxJob.SafeHardMaxPartBytes) / 2,
+                    singleMaxDuration: Math.Min(effectiveMaxDuration, BoxJob.SafeHardMaxPartSeconds) / 2,
+                    depth: 0,
+                    ct).ConfigureAwait(false);
+
+                if (forcedSubs.Count >= 2)
+                {
+                    int mid = forcedSubs.Count / 2;
+                    dynamicBuckets[bucketIdx] = forcedSubs.Take(mid).ToList();
+                    dynamicBuckets.Insert(bucketIdx + 1, forcedSubs.Skip(mid).ToList());
+                    return (string.Empty, 0, 0, true);
+                }
+                throw new InvalidOperationException($"單一媒體項目 ({single.FileName}) 超過 YouTube 256GB / 12小時上限且無足夠關鍵幀可供無損切分。");
+            }
+        }
+
+        // 若本 bucket 內含有臨時切出的 seg_*_sub* 子切片，一旦合併通過 Gatekeeper 即可立即刪除子切片釋放峰值空間
+        foreach (MediaItem seg in bucket)
+        {
+            if (seg.SegmentFileName.Contains("_sub", StringComparison.OrdinalIgnoreCase))
+            {
+                SegmentTranscoderService.SafeDeleteFile(Path.Combine(jobSegmentDir, seg.SegmentFileName));
+            }
+        }
+
+        return (tempVideoPath, actualBytes, actualDur, false);
     }
 
     private static string NormalizeCleanFullPath(string path) =>
@@ -363,7 +725,8 @@ public sealed class PartSplitterAndChapterService
         int totalParts,
         int partDigits,
         HashSet<string> sourcePathsSet,
-        HashSet<string> ownPreviousPaths)
+        HashSet<string> ownPreviousPaths,
+        bool checkAlsoSinglePart = false)
     {
         for (int attempt = 0; attempt < 200; attempt++)
         {
@@ -375,10 +738,11 @@ public sealed class PartSplitterAndChapterService
             };
 
             bool anyConflict = false;
-            for (int i = 0; i < totalParts; i++)
+            int checkCount = checkAlsoSinglePart && totalParts == 1 ? 1 : totalParts;
+            for (int i = 0; i < checkCount; i++)
             {
                 int pNum = i + 1;
-                string partSuffix = totalParts > 1 ? $"_Part{pNum.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}" : string.Empty;
+                string partSuffix = checkCount > 1 ? $"_Part{pNum.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}" : string.Empty;
                 string stem = $"{safeBaseName}_{boxTag}箱{candidateTag}{partSuffix}";
                 string vidPath = Path.Combine(outputFolder, stem + containerExt);
                 string descPath = Path.Combine(outputFolder, stem + "_YouTube說明導航.txt");
@@ -646,6 +1010,10 @@ public sealed class PartSplitterAndChapterService
             .Where(x => x.Kind == MediaKind.Video)
             .DistinctBy(x => x.FullPath, StringComparer.OrdinalIgnoreCase)
             .Count();
+        int audioCount = partItems
+            .Where(x => x.Kind == MediaKind.Audio)
+            .DistinctBy(x => x.FullPath, StringComparer.OrdinalIgnoreCase)
+            .Count();
 
         double plannedSumSeconds = partItems.Sum(x => Math.Max(0.05, x.EncodedDurationSeconds));
         double effectiveTotalSeconds = (actualPartDurationSeconds.HasValue && actualPartDurationSeconds.Value > 0.05)
@@ -664,8 +1032,11 @@ public sealed class PartSplitterAndChapterService
             ? $"【{cleanBoxTitle} - Part {partNumber}/{totalParts}】"
             : $"【{cleanBoxTitle}】";
 
+        string countsText = audioCount > 0
+            ? $"{photoCount} 張照片、{videoCount} 部影片、{audioCount} 段錄音"
+            : $"{photoCount} 張照片、{videoCount} 部影片";
         string summaryLine =
-            $"時間範圍：{minDate:yyyy-MM-dd HH:mm} ～ {maxDate:yyyy-MM-dd HH:mm} ｜ 收錄：{photoCount} 張照片、{videoCount} 部影片";
+            $"時間範圍：{minDate:yyyy-MM-dd HH:mm} ～ {maxDate:yyyy-MM-dd HH:mm} ｜ 收錄：{countsText}";
 
         var rawEntries = BuildRawNavigationEntries(partItems, rootFolderDisplayName, useSubfolderMode, driftScale, out string navTypeTitle);
         var chapterEntries = CoalesceChaptersForYouTubeSpec(rawEntries, effectiveTotalSeconds, safeVideoEndSec);
@@ -794,7 +1165,12 @@ public sealed class PartSplitterAndChapterService
         {
             MediaItem item = partItems[i];
             double startSec = i == 0 ? 0.0 : currentOffset * driftScale;
-            string tag = item.Kind == MediaKind.Video ? $"[影片] {item.FileName}" : item.FileName;
+            string tag = item.Kind switch
+            {
+                MediaKind.Video => $"[影片] {item.FileName}",
+                MediaKind.Audio => $"[錄音] {item.FileName}",
+                _ => item.FileName
+            };
             entries.Add(new NavEntry(startSec, tag, 1));
             currentOffset += Math.Max(0.05, item.EncodedDurationSeconds);
         }
@@ -823,7 +1199,12 @@ public sealed class PartSplitterAndChapterService
             string folderLabel = string.IsNullOrWhiteSpace(item.FirstLevelSubfolder)
                 ? $"{rootFolderDisplayName} (根目錄)"
                 : item.FirstLevelSubfolder;
-            string itemTag = item.Kind == MediaKind.Video ? $"[影片] {item.FileName}" : item.FileName;
+            string itemTag = item.Kind switch
+            {
+                MediaKind.Video => $"[影片] {item.FileName}",
+                MediaKind.Audio => $"[錄音] {item.FileName}",
+                _ => item.FileName
+            };
             string label = (distinctFolders.Count == 1 && i > 0) ? itemTag : $"{folderLabel} / {itemTag}";
             entries.Add(new NavEntry(startSec, label, 1));
             currentOffset += Math.Max(0.05, item.EncodedDurationSeconds);

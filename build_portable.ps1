@@ -25,6 +25,7 @@ if ((Test-Path -LiteralPath $existingDistFfmpeg) -and (Test-Path -LiteralPath $e
     }
 }
 
+$toolsRestored = $false
 try {
     Write-Host "[1/5] 清理並建立可攜版發佈目錄: $distDir" -ForegroundColor Cyan
     if (Test-Path -LiteralPath $distDir) {
@@ -52,18 +53,23 @@ try {
     $ffmpegPath = $null
     $ffprobePath = $null
 
-    # 優先順序：既有完整版 tools -> 系統 PATH (需同級或完整同時具備) -> WinGet Packages (優先挑選同目錄兼備 ffprobe 之完整版)
+    # 優先順序：既有完整版備份 -> 專案 tools/ 快取 -> 系統 PATH (需同級同時具備) -> WinGet Packages (優先挑選同目錄兼備 ffprobe 之完整版)
     $bakFfmpeg = Join-Path $tempToolsBackup "ffmpeg.exe"
     $bakFfprobe = Join-Path $tempToolsBackup "ffprobe.exe"
+    $repoToolsFfmpeg = Join-Path $projRoot "tools\ffmpeg.exe"
+    $repoToolsFfprobe = Join-Path $projRoot "tools\ffprobe.exe"
 
     $ffmpegCmd = Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue
     $ffprobeCmd = Get-Command ffprobe.exe -CommandType Application -ErrorAction SilentlyContinue
-    if ($ffmpegCmd -and $ffprobeCmd -and -not [string]::IsNullOrWhiteSpace($ffmpegCmd.Source) -and -not [string]::IsNullOrWhiteSpace($ffprobeCmd.Source) -and (Test-Path -LiteralPath $ffmpegCmd.Source) -and (Test-Path -LiteralPath $ffprobeCmd.Source)) {
-        $ffmpegPath = $ffmpegCmd.Source
-        $ffprobePath = $ffprobeCmd.Source
-    } elseif ((Test-Path -LiteralPath $bakFfmpeg) -and (Test-Path -LiteralPath $bakFfprobe)) {
+    if ((Test-Path -LiteralPath $bakFfmpeg) -and (Test-Path -LiteralPath $bakFfprobe)) {
         $ffmpegPath = $bakFfmpeg
         $ffprobePath = $bakFfprobe
+    } elseif ((Test-Path -LiteralPath $repoToolsFfmpeg) -and (Test-Path -LiteralPath $repoToolsFfprobe)) {
+        $ffmpegPath = $repoToolsFfmpeg
+        $ffprobePath = $repoToolsFfprobe
+    } elseif ($ffmpegCmd -and $ffprobeCmd -and -not [string]::IsNullOrWhiteSpace($ffmpegCmd.Source) -and -not [string]::IsNullOrWhiteSpace($ffprobeCmd.Source) -and (Test-Path -LiteralPath $ffmpegCmd.Source) -and (Test-Path -LiteralPath $ffprobeCmd.Source)) {
+        $ffmpegPath = $ffmpegCmd.Source
+        $ffprobePath = $ffprobeCmd.Source
     } else {
         $wingetPkg = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
         if (Test-Path -LiteralPath $wingetPkg) {
@@ -104,6 +110,7 @@ try {
             }
         }
     }
+    $toolsRestored = $true
 
     Write-Host "[4/5] 執行隨附 FFmpeg 與 FFprobe 引擎完整性與版本自檢..." -ForegroundColor Cyan
     $ffmpegVerLines = & (Join-Path $toolsDir "ffmpeg.exe") -version
@@ -170,10 +177,12 @@ try {
 - 全廠牌 GPU 硬體加速：優先自動啟用 Intel (Core Ultra 255H Arc / 14700K UHD 770 雙媒體引擎 QSV)、
   NVIDIA NVENC (High Tier)、AMD AMF (High Tier) 硬體編碼；若電腦無支援 8K 之 GPU，自動無縫切換 CPU 多核心軟解軟編。
 - 原比例最高保真：照片與影片 100% 不裁切、不拉伸，精確校正 EXIF 旋轉、BT.709 色彩、HDR 色調映射與跨時區拍攝時間順序。
-- 內建全格式解碼：已隨附封裝 libheif / LibRaw / FFmpeg，完整支援 iPhone HEIC 照片、HEVC 10-bit 影片、
-  相機 RAW、AVIF、動態 GIF/WebP/APNG、JXL、MOV、MP4、MKV、MTS 等超過 50 種格式零失敗。
-- 自動分 Part 與時間導航：嚴格依照 YouTube 十進位 256 GB (256,000,000,000 Bytes) 與 12 小時上限自動切分 Part，
-  並同步產出 5,000 字與 5,000 UTF-8 位元組雙重限制內的 YouTube 說明欄時間導航目錄（自動列出子資料夾，若無子資料夾則列出子檔案）。
+- 內建 180+ 全格式解碼：已隨附封裝 libheif / LibRaw / FFmpeg，完整支援 iPhone HEIC/ProRAW、HEVC 10-bit、
+  各廠相機 RAW、AVIF、JXL、動態 GIF/WebP/APNG、傳統光碟 .VOB/.DAT、光碟映像檔 .ISO/.IMG/.UDF 免掛載零複製直讀、
+  以及 38+ 種手機通話錄音/語音備忘錄/無損音訊（MP3/M4A/WAV/AMR/OPUS/OGG/FLAC/AAC/WMA/CAF 等）極速典藏卡封裝。
+- 自動分 Part、滾動清理暫存與時間導航：嚴格依照 YouTube 十進位 256 GB (256,000,000,000 Bytes) 與 12 小時上限自動切分 Part，
+  支援「每合併完 1 個 Part 即時驗證並刪除該 Part 已用完的暫存片段」，大幅節省本機暫存磁碟空間；
+  並同步產出 5,000 字與 5,000 UTF-8 位元組雙重限制內的 YouTube 說明欄時間導航目錄（自動列出子資料夾、光碟章節與錄音紀錄）。
 - 支援隨時暫停、多工作佇列、防系統睡眠保護、磁碟空間安全守護，以及關機後下次開機自動從斷點接續。
 "@
 
@@ -181,6 +190,16 @@ try {
     Write-Host "可攜版封裝完成！路徑: $distDir" -ForegroundColor Green
 }
 finally {
+    if ((-not $toolsRestored) -and (Test-Path -LiteralPath $tempToolsBackup)) {
+        $bakCheck = Join-Path $tempToolsBackup "ffmpeg.exe"
+        if (Test-Path -LiteralPath $bakCheck) {
+            New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+            Get-ChildItem -LiteralPath $tempToolsBackup -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $toolsDir $_.Name) -Force
+            }
+            Write-Host "打包中斷：已自動還原既有 tools\ 內的 FFmpeg / FFprobe，避免工具遺失。" -ForegroundColor Yellow
+        }
+    }
     if (Test-Path -LiteralPath $tempToolsBackup) {
         Remove-Item -LiteralPath $tempToolsBackup -Recurse -Force -ErrorAction SilentlyContinue
     }

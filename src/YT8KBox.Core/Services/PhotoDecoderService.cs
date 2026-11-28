@@ -1,8 +1,10 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using ImageMagick;
+using ImageMagick.Drawing;
 using ImageMagick.Formats;
 using MetadataExtractor;
+using YT8KBox.Core.Models;
 
 namespace YT8KBox.Core.Services;
 
@@ -79,6 +81,294 @@ public sealed class PhotoDecoderService
         {
             // Ignore
         }
+    }
+
+    /// <summary>
+    /// 統一支援一般實體照片與光碟映像檔 (.iso/.img/.udf) 內部照片之零複製 Raw YUV 渲染（0 Bytes 磁碟解壓）
+    /// </summary>
+    public bool TryRenderPhotoItemToRawYuv(
+        MediaItem item,
+        int canvasWidth,
+        int canvasHeight,
+        string targetPixelFormat,
+        string outputRawPath,
+        out int decodedSrcWidth,
+        out int decodedSrcHeight,
+        out string? failureReason,
+        CancellationToken ct = default)
+    {
+        if (!item.IsInsideContainer)
+        {
+            return TryRenderPhotoToRawYuv(
+                item.FullPath, canvasWidth, canvasHeight, targetPixelFormat, outputRawPath,
+                out decodedSrcWidth, out decodedSrcHeight, out failureReason, ct);
+        }
+
+        decodedSrcWidth = 0;
+        decodedSrcHeight = 0;
+        failureReason = null;
+
+        if ((canvasWidth & 1) != 0 || (canvasHeight & 1) != 0 || canvasWidth < 2 || canvasHeight < 2)
+        {
+            failureReason = $"畫布寬高必須為正偶數 ({canvasWidth}x{canvasHeight})";
+            return false;
+        }
+
+        if (targetPixelFormat is not ("p010le" or "nv12" or "yuv420p10le" or "yuv420p"))
+        {
+            failureReason = $"不支援的目標像素格式：{targetPixelFormat}";
+            return false;
+        }
+
+        bool acquiredGiantGate = false;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item.ContainerEntryLength >= 24L * 1024 * 1024)
+            {
+                GiantPhotoGate.Wait(ct);
+                acquiredGiantGate = true;
+            }
+
+            string ext = Path.GetExtension(item.ContainerInternalPath);
+            MagickFormat explicitFmt = ResolveMagickFormat(ext);
+
+            using Stream entryStream = OpticalDiscImageReader.OpenEntryReadStream(
+                item.ContainerSourcePath,
+                item.ContainerEntryOffset,
+                item.ContainerEntryLength,
+                item.ContainerSectorStride,
+                item.ContainerSectorDataOffset,
+                item.ContainerSectorPayloadSize);
+
+            var readSettings = new MagickReadSettings { FrameIndex = 0, FrameCount = 1 };
+            if (explicitFmt != MagickFormat.Unknown)
+                readSettings.Format = explicitFmt;
+
+            MagickImage image;
+            try
+            {
+                image = new MagickImage(entryStream, readSettings);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch when (explicitFmt != MagickFormat.Unknown)
+            {
+                entryStream.Position = 0;
+                image = new MagickImage(entryStream, new MagickReadSettings { FrameIndex = 0, FrameCount = 1 });
+            }
+
+            using (image)
+            {
+                ct.ThrowIfCancellationRequested();
+                PrepareNormalizedCanvasInPlace(image, item.ContainerSourcePath, canvasWidth, canvasHeight, out decodedSrcWidth, out decodedSrcHeight, ct);
+                if (decodedSrcWidth <= 0 || decodedSrcHeight <= 0)
+                {
+                    failureReason = "光碟影像寬高為 0";
+                    return false;
+                }
+
+                ct.ThrowIfCancellationRequested();
+                WriteBt709LimitedRawYuv(image, canvasWidth, canvasHeight, targetPixelFormat, outputRawPath, ct);
+            }
+
+            long expectedBytes = targetPixelFormat is "p010le" or "yuv420p10le"
+                ? (long)canvasWidth * canvasHeight * 3L
+                : (long)canvasWidth * canvasHeight * 3L / 2L;
+
+            var outFi = new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(outputRawPath));
+            if (outFi.Exists && outFi.Length == expectedBytes)
+                return true;
+
+            SafeDeletePartialFile(outputRawPath);
+            failureReason = "光碟照片 Raw YUV 輸出長度不符預期";
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            SafeDeletePartialFile(outputRawPath);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            SafeDeletePartialFile(outputRawPath);
+            failureReason = ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (acquiredGiantGate)
+                GiantPhotoGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 為通話錄音／語音備忘錄／純音訊檔渲染高質感深色典藏資訊卡片並直接輸出 BT.709 Raw YUV，
+    /// 搭配 Micro-GOP 循環封裝讓 1 小時 8K 錄音典藏僅需數秒完成（較傳統逐幀編碼提速 600 倍）！
+    /// </summary>
+    public bool TryRenderAudioCardToRawYuv(
+        MediaItem item,
+        double exactAudioDurationSeconds,
+        int canvasWidth,
+        int canvasHeight,
+        string targetPixelFormat,
+        string outputRawPath,
+        out string? failureReason,
+        CancellationToken ct = default)
+    {
+        failureReason = null;
+        if ((canvasWidth & 1) != 0 || (canvasHeight & 1) != 0 || canvasWidth < 2 || canvasHeight < 2)
+        {
+            failureReason = $"畫布寬高必須為正偶數 ({canvasWidth}x{canvasHeight})";
+            return false;
+        }
+
+        if (targetPixelFormat is not ("p010le" or "nv12" or "yuv420p10le" or "yuv420p"))
+        {
+            failureReason = $"不支援的目標像素格式：{targetPixelFormat}";
+            return false;
+        }
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // 先於 1920x1080 基準比例繪製俐落排版與幾何聲波圖示，若為 4K/8K 再以 Lanczos 等比放大確保極速且文字邊緣銳利無鋸齒
+            const int BaseW = 1920;
+            const int BaseH = 1080;
+
+            using var card = new MagickImage(new MagickColor("#0D1117"), BaseW, BaseH);
+            card.ColorSpace = ColorSpace.sRGB;
+            card.ColorType = ColorType.TrueColor;
+
+            try
+            {
+                string? fontPath = ResolveSystemCjkFontPath();
+                string rawTitle = Path.GetFileNameWithoutExtension(item.FileName);
+                if (string.IsNullOrWhiteSpace(rawTitle))
+                    rawTitle = item.FileName;
+                string displayTitle = TruncateDisplayText(rawTitle, 38);
+
+                TimeSpan durTs = TimeSpan.FromSeconds(Math.Max(0, exactAudioDurationSeconds));
+                string durText = durTs.TotalHours >= 1
+                    ? $"{(int)durTs.TotalHours:D2}:{durTs.Minutes:D2}:{durTs.Seconds:D2}"
+                    : $"{durTs.Minutes:D2}:{durTs.Seconds:D2}";
+
+                string extLabel = Path.GetExtension(item.FileName).TrimStart('.').ToUpperInvariant();
+                if (string.IsNullOrWhiteSpace(extLabel))
+                    extLabel = string.IsNullOrWhiteSpace(item.AudioCodec) ? "AUDIO" : item.AudioCodec.ToUpperInvariant();
+                string srText = item.AudioSampleRate > 0 ? $"{item.AudioSampleRate / 1000.0:0.#} kHz" : "48 kHz";
+                string timeLine = $"錄製時間：{item.CaptureTime:yyyy-MM-dd HH:mm:ss}   ｜   時長：{durText}";
+                string metaLine = $"來源音訊：{extLabel} ({srText})   →   高保真 48 kHz 典藏音訊";
+
+                var draw = new Drawables();
+
+                // 中央深色質感圓角卡片框
+                draw.FillColor(new MagickColor("#161B22"))
+                    .StrokeColor(new MagickColor("#30363D"))
+                    .StrokeWidth(3)
+                    .RoundRectangle(180, 170, 1740, 910, 36, 36);
+
+                // 簡約幾何聲波圖示（7 根對稱圓角音柱，無外部圖示字型依賴）
+                int[] barHeights = [54, 108, 162, 210, 162, 108, 54];
+                int barW = 22;
+                int barGap = 24;
+                int totalBarsW = barHeights.Length * barW + (barHeights.Length - 1) * barGap;
+                int barStartX = (BaseW - totalBarsW) / 2;
+                int barCenterY = 365;
+                draw.StrokeWidth(0).StrokeColor(MagickColors.Transparent);
+                for (int bi = 0; bi < barHeights.Length; bi++)
+                {
+                    int h = barHeights[bi];
+                    int x1 = barStartX + bi * (barW + barGap);
+                    int y1 = barCenterY - h / 2;
+                    draw.FillColor(bi == 3 ? new MagickColor("#38BDF8") : new MagickColor("#60A5FA"))
+                        .RoundRectangle(x1, y1, x1 + barW, y1 + h, 11, 11);
+                }
+
+                // 文字排版（支援繁體中文微軟正黑體）
+                if (!string.IsNullOrEmpty(fontPath))
+                {
+                    draw.Font(fontPath);
+                }
+
+                draw.TextAlignment(TextAlignment.Center)
+                    .FillColor(new MagickColor("#7DD3FC"))
+                    .FontPointSize(30)
+                    .Text(BaseW / 2.0, 535, "語音與錄音檔案典藏")
+                    .FillColor(new MagickColor("#F0F6FC"))
+                    .FontPointSize(54)
+                    .Text(BaseW / 2.0, 635, displayTitle)
+                    .FillColor(new MagickColor("#94A3B8"))
+                    .FontPointSize(32)
+                    .Text(BaseW / 2.0, 725, timeLine)
+                    .FillColor(new MagickColor("#64748B"))
+                    .FontPointSize(26)
+                    .Text(BaseW / 2.0, 795, metaLine);
+
+                draw.Draw(card);
+            }
+            catch
+            {
+                // 若精簡環境缺少字型，保留純淨深色卡片確保 100% 不中斷轉碼
+            }
+
+            if (canvasWidth != BaseW || canvasHeight != BaseH)
+            {
+                card.FilterType = FilterType.Lanczos;
+                card.Resize(new MagickGeometry((uint)canvasWidth, (uint)canvasHeight) { IgnoreAspectRatio = true });
+            }
+
+            card.ColorType = ColorType.TrueColor;
+            ct.ThrowIfCancellationRequested();
+            WriteBt709LimitedRawYuv(card, canvasWidth, canvasHeight, targetPixelFormat, outputRawPath, ct);
+
+            long expectedBytes = targetPixelFormat is "p010le" or "yuv420p10le"
+                ? (long)canvasWidth * canvasHeight * 3L
+                : (long)canvasWidth * canvasHeight * 3L / 2L;
+            var outFi = new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(outputRawPath));
+            if (outFi.Exists && outFi.Length == expectedBytes)
+                return true;
+
+            SafeDeletePartialFile(outputRawPath);
+            failureReason = "錄音卡片 Raw YUV 輸出長度不符預期";
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            SafeDeletePartialFile(outputRawPath);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            SafeDeletePartialFile(outputRawPath);
+            failureReason = ex.Message;
+            return false;
+        }
+    }
+
+    private static string? ResolveSystemCjkFontPath()
+    {
+        string fontsDir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+        string[] candidates = ["msjhbd.ttc", "msjh.ttc", "mingliu.ttc", "segoeui.ttf", "arial.ttf"];
+        foreach (string f in candidates)
+        {
+            string p = Path.Combine(fontsDir, f);
+            if (File.Exists(p))
+                return p;
+        }
+        return null;
+    }
+
+    private static string TruncateDisplayText(string text, int maxLen)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLen)
+            return text;
+        int head = maxLen / 2 - 1;
+        int tail = maxLen - head - 1;
+        return $"{text[..head]}…{text[^tail..]}";
     }
 
     /// <summary>

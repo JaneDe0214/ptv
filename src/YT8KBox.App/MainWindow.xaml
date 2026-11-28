@@ -241,7 +241,7 @@
                                           Content="重開機後開啟程式時，自動從上次斷點接續未完成的工作佇列"/>
                                 <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
                                           IsChecked="{Binding CleanCacheOnComplete}"
-                                          Content="無損合併完成後自動清除暫存切片以釋放硬碟空間"/>
+                                          Content="分 Part 合併完畢即刻清除已用完暫存切片（大幅節省預留硬碟空間）"/>
                             </StackPanel>
                         </Border>
 
@@ -260,7 +260,7 @@
                                 Padding="10,8"
                                 Click="BtnEnqueueOnly_Click"/>
 
-                        <TextBlock Text="支援 140+ 種格式與錯誤副檔名自動辨識：HEIC / AVIF / JXL / JP2 / OpenEXR·HDR / SVG(8K向量) / QOI / 全廠牌相機 RAW(CR3,NEF,ARW,DNG,RAF,RW2,IIQ,3FR,FFF) / 動態GIF·WebP·APNG·JXL·AVIF / PSD·PSB·XCF / TIFF / PNG / JPG；HEVC 10-bit·HDR / AV1 / VVC(H.266) / ProRes 4444(含Alpha) / DNxHR / MP4 / MOV / MKV / MTS / MXF / INSV 等全系列影片。"
+                        <TextBlock Text="支援 180+ 種格式與錯誤副檔名自動辨識：HEIC / AVIF / JXL / JP2 / OpenEXR·HDR / SVG(8K向量) / QOI / 全廠牌相機 RAW / 動態圖 / PSD·PSB·XCF / PNG / JPG；光碟檔案與映像（DVD .VOB / VCD .DAT / .ISO·.IMG·.UDF 零複製直讀）；各式通話錄音與語音檔（M4A / MP3 / WAV / AMR / AAC / OPUS / OGG / FLAC / WMA / CAF 等 8K 卡片極速典藏）；HEVC 10-bit·HDR / AV1 / VVC / ProRes 4444 / MP4 / MOV / MKV / MTS 等全系列影片。"
                                    FontSize="11"
                                    Foreground="{DynamicResource TextMutedBrush}"
                                    TextWrapping="Wrap"

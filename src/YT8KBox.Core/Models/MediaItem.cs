@@ -3,7 +3,8 @@ namespace YT8KBox.Core.Models;
 public enum MediaKind
 {
     Photo,
-    Video
+    Video,
+    Audio
 }
 
 public enum SegmentStatus
@@ -55,6 +56,8 @@ public sealed class MediaItem
     public double SourceDurationSeconds { get; set; }
     public bool HasAudioStream { get; set; }
     public int AudioChannels { get; set; }
+    public string AudioCodec { get; set; } = string.Empty;
+    public int AudioSampleRate { get; set; }
     public string SourceVideoCodec { get; set; } = string.Empty;
     public string SourcePixFmt { get; set; } = string.Empty;
     public string ColorTransfer { get; set; } = string.Empty;
@@ -62,14 +65,33 @@ public sealed class MediaItem
     public string ColorSpace { get; set; } = string.Empty;
     public string ColorRange { get; set; } = string.Empty;
 
+    // 光碟映像檔 (.iso / .img / .udf / .bin) 內部媒體零複製讀取位置描述（一般實體檔時 ContainerSourcePath 為空）
+    public string ContainerSourcePath { get; set; } = string.Empty;
+    public string ContainerInternalPath { get; set; } = string.Empty;
+    public long ContainerEntryOffset { get; set; } = -1;
+    public long ContainerEntryLength { get; set; }
+    public int ContainerSectorStride { get; set; } = 2048;
+    public int ContainerSectorDataOffset { get; set; }
+    public int ContainerSectorPayloadSize { get; set; } = 2048;
+
+    public bool IsInsideContainer => !string.IsNullOrEmpty(ContainerSourcePath);
+    public bool CanUseZeroCopySubfile =>
+        IsInsideContainer &&
+        ContainerEntryOffset >= 0 &&
+        ContainerEntryLength > 0 &&
+        ContainerSectorStride == 2048 &&
+        ContainerSectorDataOffset == 0 &&
+        ContainerSectorPayloadSize == 2048;
+
     // 超長單一影片自動切分子區間支援（預設 null 代表完整檔案）
     public double? ClipStartSeconds { get; set; }
     public double? ClipDurationSeconds { get; set; }
 
-    // 標準化切片快取狀態（支援隨時暫停、關機重開接續）
+    // 標準化切片快取狀態（支援隨時暫停、關機重開接續與分 Part 滾動封裝後即時釋放暫存）
     public string SegmentFileName { get; set; } = string.Empty;
     public SegmentStatus Status { get; set; } = SegmentStatus.Pending;
     public long EncodedSizeBytes { get; set; }
     public double EncodedDurationSeconds { get; set; }
+    public bool SegmentCleanedAfterPartMerge { get; set; }
     public string? ErrorMessage { get; set; }
 }

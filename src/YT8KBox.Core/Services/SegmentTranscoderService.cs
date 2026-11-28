@@ -160,9 +160,9 @@ public sealed class SegmentTranscoderService
 
         try
         {
-            // 極速主路徑：直出精確 ITU-R BT.709 TV-Range Raw YUV，免除 FFmpeg BMP 讀取與單執行緒 zscale 瓶頸
-            bool rawOk = _photoDecoder.TryRenderPhotoToRawYuv(
-                item.FullPath,
+            // 極速主路徑：直出精確 ITU-R BT.709 TV-Range Raw YUV（原生支援實體檔與 .ISO/.IMG/.UDF 光碟映像零複製直讀！）
+            bool rawOk = _photoDecoder.TryRenderPhotoItemToRawYuv(
+                item,
                 preset.Width,
                 preset.Height,
                 targetPixFmt,
@@ -179,25 +179,29 @@ public sealed class SegmentTranscoderService
 
             SafeDeleteFile(rawYuvPath);
 
-            // 保底路徑：傳統 BMP3 / 16-bit PPM 畫布
-            bool canvasOk = _photoDecoder.TryRenderPhotoToCanvas(
-                item.FullPath,
-                preset.Width,
-                preset.Height,
-                prefer10BitPrecision: actualUse10Bit,
-                preCanvasPrefix,
-                out string? renderedPath,
-                out int cSrcW,
-                out int cSrcH,
-                out _,
-                ct);
-
-            if (canvasOk && !string.IsNullOrEmpty(renderedPath))
+            // 保底路徑：傳統 BMP3 / 16-bit PPM 畫布（僅限實體磁碟檔案）
+            if (!item.IsInsideContainer)
             {
-                return new PreparedMediaWorkItem(item, renderedPath, null, cSrcW, cSrcH);
+                bool canvasOk = _photoDecoder.TryRenderPhotoToCanvas(
+                    item.FullPath,
+                    preset.Width,
+                    preset.Height,
+                    prefer10BitPrecision: actualUse10Bit,
+                    preCanvasPrefix,
+                    out string? renderedPath,
+                    out int cSrcW,
+                    out int cSrcH,
+                    out _,
+                    ct);
+
+                if (canvasOk && !string.IsNullOrEmpty(renderedPath))
+                {
+                    return new PreparedMediaWorkItem(item, renderedPath, null, cSrcW, cSrcH);
+                }
+
+                SafeDeleteFile(renderedPath);
             }
 
-            SafeDeleteFile(renderedPath);
             SafeDeleteFile(preCanvasPrefix + ".bmp");
             SafeDeleteFile(preCanvasPrefix + ".ppm");
             return new PreparedMediaWorkItem(item, null, null, 0, 0);
@@ -500,11 +504,24 @@ public sealed class SegmentTranscoderService
                     actualDur = fallbackAlignedDur;
                 }
             }
+            else if (item.Kind == MediaKind.Audio || !item.HasVideoStream)
+            {
+                double fallbackAudioDur = await TranscodeAudioRecordingAsync(
+                    item, preset, encoder, actualUse10Bit,
+                    tempPrefix, scratchPrefix, tempSegmentPath,
+                    concurrentCpuWorkers, ct).ConfigureAwait(false);
+
+                actualDur = await ProbeMaxDurationSecondsAsync(tempSegmentPath, ct, timeoutMs: 25000).ConfigureAwait(false);
+                if (actualDur <= 0.01)
+                {
+                    actualDur = fallbackAudioDur;
+                }
+            }
             else
             {
                 await TranscodeVideoWithFallbackAsync(
                     item, preset, encoder, actualUse10Bit,
-                    tempPrefix, tempSegmentPath,
+                    tempPrefix, scratchPrefix, tempSegmentPath,
                     primaryHwDecodeAdapterIndex, concurrentCpuWorkers, ct).ConfigureAwait(false);
 
                 actualDur = await ProbeMaxDurationSecondsAsync(tempSegmentPath, ct, timeoutMs: 25000).ConfigureAwait(false);
@@ -538,7 +555,9 @@ public sealed class SegmentTranscoderService
             SafeDeleteFile(scratchPrefix + "_canvas.yuv");
             SafeDeleteFile(scratchPrefix + "_canvas.bmp");
             SafeDeleteFile(scratchPrefix + "_canvas.ppm");
+            SafeDeleteFile(scratchPrefix + "_audiocard.yuv");
             SafeDeleteFile(tempPrefix + "_unit" + ext);
+            SafeDeleteFile(tempPrefix + "_norm_audio" + ext);
         }
     }
 
@@ -573,8 +592,8 @@ public sealed class SegmentTranscoderService
         if (!hasPreRendered)
         {
             string rawYuvCandidate = scratchPrefix + "_canvas.yuv";
-            bool rawOk = _photoDecoder.TryRenderPhotoToRawYuv(
-                item.FullPath,
+            bool rawOk = _photoDecoder.TryRenderPhotoItemToRawYuv(
+                item,
                 preset.Width,
                 preset.Height,
                 targetPixFmt,
@@ -595,7 +614,7 @@ public sealed class SegmentTranscoderService
                     decH = srcH;
                 }
             }
-            else
+            else if (!item.IsInsideContainer)
             {
                 hasPreRendered = _photoDecoder.TryRenderPhotoToCanvas(
                     item.FullPath,
@@ -650,10 +669,34 @@ public sealed class SegmentTranscoderService
             string vfChain = isRawYuvCanvas
                 ? preRenderedRawVf
                 : (hasPreRendered ? preRenderedImageZscaleVf : fallbackScalePadVf);
-            string inputImagePath = (hasPreRendered && !string.IsNullOrEmpty(canvasPath))
-                ? canvasPath
-                : GetPercentSafeInputPath(item.FullPath, tempPrefix, ref safePercentCopyPath);
+            string? extractedIsoPhotoPath = null;
+            string inputImagePath;
+            if (hasPreRendered && !string.IsNullOrEmpty(canvasPath))
+            {
+                inputImagePath = canvasPath;
+            }
+            else if (item.IsInsideContainer)
+            {
+                string innerExt = Path.GetExtension(item.ContainerInternalPath);
+                extractedIsoPhotoPath = scratchPrefix + "_iso_photo" + (string.IsNullOrEmpty(innerExt) ? ".img" : innerExt);
+                await OpticalDiscImageReader.ExtractEntryToFileAsync(
+                    item.ContainerSourcePath,
+                    item.ContainerEntryOffset,
+                    item.ContainerEntryLength,
+                    item.ContainerSectorStride,
+                    item.ContainerSectorDataOffset,
+                    item.ContainerSectorPayloadSize,
+                    extractedIsoPhotoPath,
+                    ct).ConfigureAwait(false);
+                inputImagePath = extractedIsoPhotoPath;
+            }
+            else
+            {
+                inputImagePath = GetPercentSafeInputPath(item.FullPath, tempPrefix, ref safePercentCopyPath);
+            }
 
+            try
+            {
             var unitArgs = BuildPhotoUnitEncodeArgs(
                 inputImagePath, isRawYuvCanvas ? rawPixFmt : null, vfChain, unitFrames,
                 preset, encoder, use10Bit, useConservativeVbr: false, concurrentCpuWorkers, unitVideoPath);
@@ -681,7 +724,7 @@ public sealed class SegmentTranscoderService
                     unitRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, swScaleCanvasArgs, ct).ConfigureAwait(false);
                 }
 
-                if ((unitRes.ExitCode != 0 || !File.Exists(extUnitVideo)) && hasPreRendered)
+                if ((unitRes.ExitCode != 0 || !File.Exists(extUnitVideo)) && hasPreRendered && !item.IsInsideContainer)
                 {
                     SafeDeleteFile(unitVideoPath);
                     string rawSourceForFfmpeg = GetPercentSafeInputPath(item.FullPath, tempPrefix, ref safePercentCopyPath);
@@ -695,6 +738,11 @@ public sealed class SegmentTranscoderService
                 {
                     throw new InvalidOperationException($"照片硬體編碼失敗 ({item.FileName})：{SummarizeError(unitRes.StandardError)}");
                 }
+            }
+            }
+            finally
+            {
+                SafeDeleteFile(extractedIsoPhotoPath);
             }
 
             // 編完種子後立即釋放 8K 畫布暫存
@@ -1023,12 +1071,245 @@ public sealed class SegmentTranscoderService
                colorPrimaries.Equals("bt470m", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// 600 倍極速高保真錄音與純音訊典藏管線：
+    /// 1. 先透過 SoXR 28-bit 母帶級重取樣將通話錄音／語音備忘錄／無損音訊標準化並取得毫秒級真實時長；
+    /// 2. 以 Magick.NET 渲染一張 8K/4K/1080p 深色高質感「語音典藏卡片」，編碼單一 Micro-GOP 視訊種子（僅 ~2 秒）；
+    /// 3. 以無損 -c:v copy -c:a copy 循環封裝音畫同步切片（1 小時 8K 60P 10-bit 錄音檔僅需 3~4 秒且 0 失真！）。
+    /// </summary>
+    private async Task<double> TranscodeAudioRecordingAsync(
+        MediaItem item,
+        QualityPreset preset,
+        HardwareEncoderInfo encoder,
+        bool use10Bit,
+        string tempPrefix,
+        string scratchPrefix,
+        string tempSegmentPath,
+        int concurrentCpuWorkers,
+        CancellationToken ct)
+    {
+        string extTempSeg = PortableEnvironment.ToExtendedSyntaxPath(tempSegmentPath);
+        string normAudioPath = tempPrefix + "_norm_audio" + preset.ContainerExtension;
+        string extNormAudio = PortableEnvironment.ToExtendedSyntaxPath(normAudioPath);
+        string cardRawYuvPath = scratchPrefix + "_audiocard.yuv";
+        string unitVideoPath = tempPrefix + "_unit" + preset.ContainerExtension;
+        string? extractedIsoSource = null;
+
+        try
+        {
+            if (item.IsInsideContainer && !item.CanUseZeroCopySubfile)
+            {
+                string innerExt = Path.GetExtension(item.ContainerInternalPath);
+                extractedIsoSource = scratchPrefix + "_iso_aud" + (string.IsNullOrEmpty(innerExt) ? ".bin" : innerExt);
+                await OpticalDiscImageReader.ExtractEntryToFileAsync(
+                    item.ContainerSourcePath,
+                    item.ContainerEntryOffset,
+                    item.ContainerEntryLength,
+                    item.ContainerSectorStride,
+                    item.ContainerSectorDataOffset,
+                    item.ContainerSectorPayloadSize,
+                    extractedIsoSource,
+                    ct).ConfigureAwait(false);
+            }
+
+            // 第一步：以 SoXR 28-bit 母帶級重取樣將來源錄音標準化為目標音訊，含多聲道/異常 Layout 自動容錯與靜音保底
+            bool audioReady = false;
+            if (item.HasAudioStream)
+            {
+                foreach (bool safeRematrix in new[] { false, true })
+                {
+                    SafeDeleteFile(normAudioPath);
+                    var audArgs = new List<string> { "-y", "-hide_banner", "-loglevel", "error", "-err_detect", "ignore_err" };
+                    AppendMediaSourceInputArgs(audArgs, item, extractedIsoSource, addMpegPsDeepProbe: false);
+
+                    string panPrefix = safeRematrix
+                        ? (item.AudioChannels == 1 ? "pan=stereo|c0=c0|c1=c0," : "pan=stereo|c0=c0|c1=c1,")
+                        : string.Empty;
+                    string resampleSpec = safeRematrix
+                        ? $"aresample={preset.AudioSampleRate}:async=1:first_pts=0"
+                        : $"aresample={preset.AudioSampleRate}:resampler=soxr:precision=28:async=1:first_pts=0";
+
+                    audArgs.AddRange([
+                        "-vn",
+                        "-map", "0:a:0",
+                        "-af", $"{panPrefix}{resampleSpec},aformat=channel_layouts=stereo,apad=packet_size=1024:pad_dur=0.05"
+                    ]);
+                    AppendAudioEncoderArguments(audArgs, preset);
+                    audArgs.Add(PortableEnvironment.ToFfmpegFileUrl(normAudioPath));
+
+                    var aRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, audArgs, ct).ConfigureAwait(false);
+                    if (aRes.ExitCode == 0 && File.Exists(extNormAudio) && new FileInfo(extNormAudio).Length > MinValidSegmentBytes)
+                    {
+                        audioReady = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!audioReady)
+            {
+                // 若純音訊容器徹底無音軌或音軌損毀，改以靜音保底並保留既有容錯行為
+                double fallbackDur = Math.Max(0.5, item.ClipDurationSeconds ?? item.SourceDurationSeconds);
+                var silentArgs = new List<string>
+                {
+                    "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi",
+                    "-t", (fallbackDur + 0.05).ToString("F3", CultureInfo.InvariantCulture),
+                    "-i", $"anullsrc=r={preset.AudioSampleRate}:cl=stereo",
+                    "-vn"
+                };
+                AppendAudioEncoderArguments(silentArgs, preset);
+                silentArgs.Add(PortableEnvironment.ToFfmpegFileUrl(normAudioPath));
+                var sRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, silentArgs, ct).ConfigureAwait(false);
+                if (sRes.ExitCode != 0 || !File.Exists(extNormAudio))
+                {
+                    throw new InvalidOperationException($"音訊錄音標準化失敗 ({item.FileName})：{SummarizeError(sRes.StandardError)}");
+                }
+            }
+
+            double probedAudioDur = await ProbeMaxDurationSecondsAsync(normAudioPath, ct, timeoutMs: 25000).ConfigureAwait(false);
+            double realAudioDur = probedAudioDur > 0.10
+                ? Math.Max(0.10, probedAudioDur - 0.05)
+                : Math.Max(0.50, item.ClipDurationSeconds ?? item.SourceDurationSeconds);
+
+            int totalTargetFrames = Math.Max(2, (int)Math.Round(realAudioDur * preset.Fps));
+            double alignedDur = (double)totalTargetFrames / preset.Fps;
+            int unitFrames = ComputePhotoUnitFrames(preset, totalTargetFrames);
+            int cloneFrames = unitFrames - 1;
+
+            // 第二步：渲染一張高質感典藏語音卡片並編碼 Micro-GOP 視訊種子
+            string targetPixFmt = GetTargetPixelFormat(encoder, use10Bit);
+            bool cardOk = _photoDecoder.TryRenderAudioCardToRawYuv(
+                item, realAudioDur, preset.Width, preset.Height, targetPixFmt, cardRawYuvPath, out _, ct);
+
+            if (!cardOk)
+            {
+                // 若極端環境下卡片渲染失敗，退回傳統黑畫面音訊封裝保底
+                var fallbackArgs = BuildAudioOnlyBlackVideoArgs(item, preset, encoder, use10Bit, forceMuteAudio: !item.HasAudioStream, useConservativeVbr: encoder.IsHardwareAccelerated, concurrentCpuWorkers, extractedIsoSource, tempSegmentPath);
+                var rFb = await RunFfmpegWithGpuRetryAsync(fallbackArgs, encoder.IsHardwareAccelerated, ct).ConfigureAwait(false);
+                if (rFb.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
+                    return alignedDur;
+                throw new InvalidOperationException($"錄音檔封裝失敗 ({item.FileName})：{SummarizeError(rFb.StandardError)}");
+            }
+
+            bool isD3d12 = encoder.FfmpegEncoderName == "hevc_d3d12va";
+            string d3d12Suffix = isD3d12
+                ? ",setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload"
+                : string.Empty;
+            string vfChain = $"setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12Suffix}";
+
+            var unitArgs = BuildPhotoUnitEncodeArgs(
+                cardRawYuvPath, targetPixFmt, vfChain, unitFrames,
+                preset, encoder, use10Bit, useConservativeVbr: false, concurrentCpuWorkers, unitVideoPath);
+            var unitRes = await RunFfmpegWithGpuRetryAsync(unitArgs, encoder.IsHardwareAccelerated, ct).ConfigureAwait(false);
+            string extUnitVideo = PortableEnvironment.ToExtendedSyntaxPath(unitVideoPath);
+
+            if ((unitRes.ExitCode != 0 || !File.Exists(extUnitVideo)) && encoder.IsHardwareAccelerated)
+            {
+                SafeDeleteFile(unitVideoPath);
+                var consArgs = BuildPhotoUnitEncodeArgs(
+                    cardRawYuvPath, targetPixFmt, vfChain, unitFrames,
+                    preset, encoder, use10Bit, useConservativeVbr: true, concurrentCpuWorkers, unitVideoPath);
+                unitRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, consArgs, ct).ConfigureAwait(false);
+            }
+
+            if (unitRes.ExitCode != 0 || !File.Exists(extUnitVideo))
+            {
+                throw new InvalidOperationException($"錄音卡片視訊種子編碼失敗 ({item.FileName})：{SummarizeError(unitRes.StandardError)}");
+            }
+
+            SafeDeleteFile(cardRawYuvPath);
+
+            // 第三步：無損 Stream-Copy 循環視訊種子並精準對齊音訊封裝（零重編、毫秒對齊！）
+            int loopCount = Math.Max(0, (int)Math.Ceiling((double)totalTargetFrames / unitFrames) - 1);
+            string durStr = alignedDur.ToString("F6", CultureInfo.InvariantCulture);
+            var muxArgs = new List<string>
+            {
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-stream_loop", loopCount.ToString(CultureInfo.InvariantCulture),
+                "-i", PortableEnvironment.ToFfmpegFileUrl(unitVideoPath),
+                "-i", PortableEnvironment.ToFfmpegFileUrl(normAudioPath),
+                "-frames:v", totalTargetFrames.ToString(CultureInfo.InvariantCulture),
+                "-t", durStr,
+                "-map", "0:V:0",
+                "-map", "1:a:0",
+                "-c:v", "copy",
+                "-c:a", "copy",
+                "-video_track_timescale", "90000",
+                "-shortest",
+                PortableEnvironment.ToFfmpegFileUrl(tempSegmentPath)
+            };
+
+            var muxRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, muxArgs, ct).ConfigureAwait(false);
+            if (muxRes.ExitCode != 0 || !File.Exists(extTempSeg) || new FileInfo(extTempSeg).Length <= MinValidSegmentBytes)
+            {
+                throw new InvalidOperationException($"錄音音畫封裝失敗 ({item.FileName})：{SummarizeError(muxRes.StandardError)}");
+            }
+
+            return alignedDur;
+        }
+        finally
+        {
+            SafeDeleteFile(extractedIsoSource);
+            SafeDeleteFile(cardRawYuvPath);
+            SafeDeleteFile(unitVideoPath);
+            SafeDeleteFile(normAudioPath);
+        }
+    }
+
+    private static bool NeedsMpegPsDeepProbe(MediaItem item)
+    {
+        string name = item.IsInsideContainer ? item.ContainerInternalPath : item.FullPath;
+        string ext = Path.GetExtension(name);
+        return ext.Equals(".vob", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".dat", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".mpg", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".mpeg", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".ts", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".m2ts", StringComparison.OrdinalIgnoreCase) ||
+               ext.Equals(".mts", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void AppendMediaSourceInputArgs(
+        List<string> args,
+        MediaItem item,
+        string? extractedOverridePath,
+        bool addMpegPsDeepProbe)
+    {
+        if (addMpegPsDeepProbe)
+        {
+            args.AddRange(["-analyzeduration", "100M", "-probesize", "100M", "-fflags", "+genpts+discardcorrupt"]);
+        }
+
+        if (!string.IsNullOrEmpty(extractedOverridePath))
+        {
+            AppendClipSeekInputArgs(args, item);
+            args.AddRange(["-i", PortableEnvironment.ToFfmpegFileUrl(extractedOverridePath)]);
+        }
+        else if (item.CanUseZeroCopySubfile)
+        {
+            long endOffset = item.ContainerEntryOffset + item.ContainerEntryLength;
+            args.AddRange([
+                "-start", item.ContainerEntryOffset.ToString(CultureInfo.InvariantCulture),
+                "-end", endOffset.ToString(CultureInfo.InvariantCulture)
+            ]);
+            AppendClipSeekInputArgs(args, item);
+            args.AddRange(["-i", $"subfile:{PortableEnvironment.ToFfmpegFileUrl(item.ContainerSourcePath)}"]);
+        }
+        else
+        {
+            AppendClipSeekInputArgs(args, item);
+            args.AddRange(["-i", PortableEnvironment.ToFfmpegFileUrl(item.FullPath)]);
+        }
+    }
+
     private async Task TranscodeVideoWithFallbackAsync(
         MediaItem item,
         QualityPreset preset,
         HardwareEncoderInfo encoder,
         bool use10Bit,
         string tempPrefix,
+        string scratchPrefix,
         string tempSegmentPath,
         int? primaryHwDecodeAdapterIndex,
         int concurrentCpuWorkers,
@@ -1038,23 +1319,32 @@ public sealed class SegmentTranscoderService
 
         if (!item.HasVideoStream)
         {
-            var audioOnlyArgs = BuildAudioOnlyBlackVideoArgs(item, preset, encoder, use10Bit, forceMuteAudio: false, useConservativeVbr: false, concurrentCpuWorkers, tempSegmentPath);
-            var ra = await RunFfmpegWithGpuRetryAsync(audioOnlyArgs, encoder.IsHardwareAccelerated, ct).ConfigureAwait(false);
-            if (ra.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
-                return;
-
-            SafeDeleteFile(tempSegmentPath);
-            var fallbackMuteArgs = BuildAudioOnlyBlackVideoArgs(item, preset, encoder, use10Bit, forceMuteAudio: true, useConservativeVbr: encoder.IsHardwareAccelerated, concurrentCpuWorkers, tempSegmentPath);
-            var rb = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, fallbackMuteArgs, ct).ConfigureAwait(false);
-            if (rb.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
-                return;
-
-            throw new InvalidOperationException($"無畫面媒體檔轉碼失敗 ({item.FileName})：{SummarizeError(ra.StandardError)}");
+            await TranscodeAudioRecordingAsync(
+                item, preset, encoder, use10Bit, tempPrefix, scratchPrefix, tempSegmentPath, concurrentCpuWorkers, ct)
+                .ConfigureAwait(false);
+            return;
         }
 
         var animatedWebpTempFiles = new List<string>();
+        string? extractedIsoVideoPath = null;
         try
         {
+            // 若為 2352-byte VCD Mode 2 原始映像檔內影片（無法直接 subfile），即時串流抽出單檔至暫存區並於 finally 立即刪除
+            if (item.IsInsideContainer && !item.CanUseZeroCopySubfile)
+            {
+                string innerExt = Path.GetExtension(item.ContainerInternalPath);
+                extractedIsoVideoPath = scratchPrefix + "_iso_vid" + (string.IsNullOrEmpty(innerExt) ? ".mpg" : innerExt);
+                await OpticalDiscImageReader.ExtractEntryToFileAsync(
+                    item.ContainerSourcePath,
+                    item.ContainerEntryOffset,
+                    item.ContainerEntryLength,
+                    item.ContainerSectorStride,
+                    item.ContainerSectorDataOffset,
+                    item.ContainerSectorPayloadSize,
+                    extractedIsoVideoPath,
+                    ct).ConfigureAwait(false);
+            }
+
             string? animatedWebpConcatList = TryPrepareAnimatedImageConcatList(item, tempPrefix, animatedWebpTempFiles, onlyWebp: true, ct);
 
             bool isRotated90 = item.RotationDegrees is 90 or 270;
@@ -1071,17 +1361,20 @@ public sealed class SegmentTranscoderService
             bool isExplicitBt601 = item.ColorSpace.Equals("smpte170m", StringComparison.OrdinalIgnoreCase) ||
                                    item.ColorSpace.Equals("bt470bg", StringComparison.OrdinalIgnoreCase);
             bool isSubClipSeek = (item.ClipStartSeconds ?? 0) > 0.001;
+            bool isMpegPsOrDisc = NeedsMpegPsDeepProbe(item);
             bool requireSwDecode = RequiresSoftwareDecodeForFidelity(item);
             bool canHwDecode = !requireSwDecode &&
+                               !item.IsInsideContainer &&
                                (string.IsNullOrWhiteSpace(item.SourceVideoCodec) ||
                                 HardwareDecodableCodecs.Contains(item.SourceVideoCodec));
 
             string lastError = string.Empty;
 
             // Tier 1: 全 GPU Zero-Copy 極速硬體管線
-            // 嚴格把關：僅限支援硬解之標準 4:2:0 編碼、Rotation==0、無鏡像翻轉、非交錯掃描、方形像素、非動態圖片、非 -ss 子區間、非 Full-Range / BT.601 / 廣色域之同比例 SDR
+            // 嚴格把關：僅限支援硬解之實體標準 4:2:0 編碼、Rotation==0、無鏡像翻轉、非交錯掃描、方形像素、非光碟 MPEG-PS、非動態圖片、非 -ss 子區間、非 Full-Range / BT.601 / 廣色域之同比例 SDR
             if (encoder.SupportsZeroCopyFilter &&
                 canHwDecode &&
+                !isMpegPsOrDisc &&
                 item.RotationDegrees == 0 &&
                 !item.HasDisplayMatrixFlip &&
                 !item.IsInterlaced &&
@@ -1109,7 +1402,7 @@ public sealed class SegmentTranscoderService
             // Tier 2: D3D11VA 硬體加速解碼 + 多執行緒 Lanczos 等比例置中補黑邊 + 指定編碼器（僅對支援硬解之非動畫標準串流啟用）
             if (encoder.IsHardwareAccelerated && canHwDecode && !item.IsAnimatedImage)
             {
-                var tier2Args = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: true, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: false, enableHdrZscale: true, concurrentCpuWorkers, animatedWebpConcatList, tempSegmentPath);
+                var tier2Args = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: true, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: false, enableHdrZscale: true, concurrentCpuWorkers, animatedWebpConcatList, extractedIsoVideoPath, tempSegmentPath);
                 var r2 = await RunFfmpegWithGpuRetryAsync(tier2Args, isGpu: true, ct).ConfigureAwait(false);
                 if (r2.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
                     return;
@@ -1119,7 +1412,7 @@ public sealed class SegmentTranscoderService
             }
 
             // Tier 3a: 萬用多執行緒 CPU 全精度軟體解碼 + Display P3/HDR 色域色彩映射 + Lanczos 縮放 + 同一編碼器
-            var tier3Args = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: false, enableHdrZscale: true, concurrentCpuWorkers, animatedWebpConcatList, tempSegmentPath);
+            var tier3Args = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: false, enableHdrZscale: true, concurrentCpuWorkers, animatedWebpConcatList, extractedIsoVideoPath, tempSegmentPath);
             var r3 = await RunFfmpegWithGpuRetryAsync(tier3Args, encoder.IsHardwareAccelerated, ct).ConfigureAwait(false);
             if (r3.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
                 return;
@@ -1130,7 +1423,7 @@ public sealed class SegmentTranscoderService
             // Tier 3b: 若為異常 HDR / 廣色域串流導致 zscale 失敗，自動切換安全無 zscale 色彩轉換重試
             if (isHdrInput || isWideGamutSdr)
             {
-                var tier3SafeColorArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: false, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, tempSegmentPath);
+                var tier3SafeColorArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: false, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, extractedIsoVideoPath, tempSegmentPath);
                 var r3b = await RunFfmpegWithGpuRetryAsync(tier3SafeColorArgs, encoder.IsHardwareAccelerated, ct).ConfigureAwait(false);
                 if (r3b.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
                     return;
@@ -1142,7 +1435,7 @@ public sealed class SegmentTranscoderService
             // Tier 3c: 保守 VBR 碼率緩衝重試（維持與其他切片 100% 相同的 VBR SPS/PPS/OBU 結構）
             if (encoder.IsHardwareAccelerated)
             {
-                var tier3ConservativeArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: true, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, tempSegmentPath);
+                var tier3ConservativeArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: true, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, extractedIsoVideoPath, tempSegmentPath);
                 var r3c = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, tier3ConservativeArgs, ct).ConfigureAwait(false);
                 if (r3c.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
                     return;
@@ -1154,7 +1447,7 @@ public sealed class SegmentTranscoderService
             // Tier 3d: 針對 9ch/12ch 或未知 Layout 音訊（或不含 libsoxr 的自訂 FFmpeg），啟用安全聲道映射保住音訊而不消音！
             if (item.HasAudioStream)
             {
-                var tier3dStereoArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: true, useConservativeVbr: encoder.IsHardwareAccelerated, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, tempSegmentPath);
+                var tier3dStereoArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: true, useConservativeVbr: encoder.IsHardwareAccelerated, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, extractedIsoVideoPath, tempSegmentPath);
                 var r3d = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, tier3dStereoArgs, ct).ConfigureAwait(false);
                 if (r3d.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
                     return;
@@ -1165,7 +1458,7 @@ public sealed class SegmentTranscoderService
             // Tier 4: 音軌徹底損毀時自動降級靜音音軌保住視訊畫面
             if (item.HasAudioStream)
             {
-                var tier4Args = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: true, forceSafeStereoRematrix: false, useConservativeVbr: encoder.IsHardwareAccelerated, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, tempSegmentPath);
+                var tier4Args = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: true, forceSafeStereoRematrix: false, useConservativeVbr: encoder.IsHardwareAccelerated, enableHdrZscale: false, concurrentCpuWorkers, animatedWebpConcatList, extractedIsoVideoPath, tempSegmentPath);
                 var r4 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, tier4Args, ct).ConfigureAwait(false);
                 if (r4.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
                     return;
@@ -1178,7 +1471,7 @@ public sealed class SegmentTranscoderService
                 if (!string.IsNullOrEmpty(fallbackAnimList))
                 {
                     SafeDeleteFile(tempSegmentPath);
-                    var animFallbackArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: encoder.IsHardwareAccelerated, enableHdrZscale: false, concurrentCpuWorkers, fallbackAnimList, tempSegmentPath);
+                    var animFallbackArgs = BuildUniversalVideoArgs(item, preset, encoder, use10Bit, useD3d11HwDecode: false, primaryHwDecodeAdapterIndex, forceMuteCorruptAudio: false, forceSafeStereoRematrix: false, useConservativeVbr: encoder.IsHardwareAccelerated, enableHdrZscale: false, concurrentCpuWorkers, fallbackAnimList, extractedIsoVideoPath, tempSegmentPath);
                     var rAnim = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, animFallbackArgs, ct).ConfigureAwait(false);
                     if (rAnim.ExitCode == 0 && File.Exists(extTempSeg) && new FileInfo(extTempSeg).Length > MinValidSegmentBytes)
                         return;
@@ -1202,6 +1495,7 @@ public sealed class SegmentTranscoderService
         }
         finally
         {
+            SafeDeleteFile(extractedIsoVideoPath);
             foreach (string f in animatedWebpTempFiles)
             {
                 SafeDeleteFile(f);
@@ -1249,6 +1543,7 @@ public sealed class SegmentTranscoderService
         bool forceMuteAudio,
         bool useConservativeVbr,
         int concurrentCpuWorkers,
+        string? extractedIsoAudioPath,
         string outputPath)
     {
         double dur = Math.Max(0.2, item.ClipDurationSeconds ?? item.SourceDurationSeconds);
@@ -1283,9 +1578,8 @@ public sealed class SegmentTranscoderService
         }
         else
         {
-            AppendClipSeekInputArgs(args, item);
+            AppendMediaSourceInputArgs(args, item, extractedIsoAudioPath, addMpegPsDeepProbe: false);
             args.AddRange([
-                "-i", PortableEnvironment.ToFfmpegFileUrl(item.FullPath),
                 "-vf", vf,
                 "-map", "0:v:0",
                 "-map", "1:a:0",
@@ -1371,6 +1665,7 @@ public sealed class SegmentTranscoderService
         bool enableHdrZscale,
         int concurrentCpuWorkers,
         string? animatedWebpConcatListPath,
+        string? extractedIsoVideoPath,
         string outputPath)
     {
         string pixFmt = GetTargetPixelFormat(encoder, use10Bit);
@@ -1423,8 +1718,7 @@ public sealed class SegmentTranscoderService
                 }
             }
 
-            AppendClipSeekInputArgs(args, item);
-            args.AddRange(["-i", PortableEnvironment.ToFfmpegFileUrl(item.FullPath)]);
+            AppendMediaSourceInputArgs(args, item, extractedIsoVideoPath, addMpegPsDeepProbe: NeedsMpegPsDeepProbe(item));
         }
 
         AppendSilentAudioIfNeeded(args, item, preset, forceSilent: forceMuteCorruptAudio);

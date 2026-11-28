@@ -89,6 +89,11 @@ public sealed class BoxJob
     public bool LockedUse10Bit { get; set; } = true;
 
     /// <summary>
+    /// 分 Part 滾動合併時鎖定的防撞檔名後綴，確保跨 Part 與斷點續傳後所有 Part 檔名前綴完全一致
+    /// </summary>
+    public string? LockedOutputCollisionTag { get; set; }
+
+    /// <summary>
     /// 每張靜態照片在影片箱中的展示秒數（預設 4.0 秒）
     /// </summary>
     public double PhotoDurationSeconds { get; set; } = 4.0;

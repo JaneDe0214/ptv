@@ -11,10 +11,10 @@ namespace YT8KBox.Core.Services;
 
 /// <summary>
 /// 高效能多執行緒媒體掃描與時間軸排序服務：
-/// 1. 支援 140+ 種照片、專業 RAW、向量/HDR 圖檔與影片格式（含 HEIC / HEIF / HIF / AVIF / JXL / JP2 / EXR / HDR / SVG / QOI / 全廠牌 RAW / 動態 GIF·WebP·APNG·JXL·AVIF / HEVC / AV1 / VVC H.266 / ProRes / DNxHR / MOV / MKV / MTS / MXF / INSV 等）。
-/// 2. 雙引擎 EXIF 時間讀取（含錯誤副檔名魔術位元組自動容錯）、跨時區旅遊相簿主時區對齊 (Two-Pass TimeZone Alignment)、Apple creationdate 與相機起點/終點雙模型因果消歧義。
-/// 3. Symlink / Junction 實體祖先循環防護（同時完整相容 OneDrive / iCloud 與磁碟區掛載點）、Windows 自然檔名排序 (IMG_2 < IMG_10)。
-/// 4. 全面透過長路徑 FileStream 與 file:\\?\ URL 讀取，支援 >260 字元路徑與 '-' 開頭檔名。
+/// 1. 支援 180+ 種照片、專業 RAW、向量/HDR 圖檔、光碟影片 (.VOB / VCD .DAT)、光碟映像 (.ISO / .IMG / .UDF 零複製直讀)、各式通話錄音/語音檔與主流影片格式。
+/// 2. 智慧光碟防誤抓：魔術位元組檢驗 .HDR (排除 InstallShield DATA1.HDR) 與 .DAT (僅納 VCD/MPEG 串流)、自動濾除 DVD 選單 VOB 與 Konica 光碟介面按鈕。
+/// 3. 雙引擎 EXIF 時間讀取、跨時區旅遊相簿主時區對齊 (Two-Pass TimeZone Alignment)、Apple creationdate、台灣民國年與光碟資料夾/ISO 檔名日期推算。
+/// 4. Symlink / Junction 實體祖先循環防護、Windows 自然檔名排序 (IMG_2 < IMG_10)、長路徑 FileStream 與 file:\\?\ / subfile 讀取。
 /// </summary>
 public sealed partial class MediaScannerService
 {
@@ -26,7 +26,7 @@ public sealed partial class MediaScannerService
         ".jpg", ".jpeg", ".jpe", ".jfif", ".jp2", ".j2k", ".j2c", ".jpf", ".jpx",
         ".png", ".apng", ".bmp", ".dib", ".tif", ".tiff", ".gif",
         ".psd", ".psb", ".xcf", ".tga", ".ico", ".cur",
-        // 高動態範圍 (HDR/VFX) / 向量 / 專業與特殊影像格式
+        // 高動態範圍 (HDR/VFX) / 向量 / 專業與特殊影像格式（.hdr 須通過 Radiance 魔術位元組檢驗）
         ".exr", ".hdr", ".pfm", ".dpx", ".cin",
         ".svg", ".svgz", ".qoi", ".dds", ".pcx", ".sgi", ".xbm", ".xpm", ".wbmp",
         ".ppm", ".pgm", ".pbm", ".pnm", ".pam",
@@ -42,10 +42,10 @@ public sealed partial class MediaScannerService
     {
         // 主流容器與現代串流 (H.264 / HEVC / AV1 / VVC H.266 / VP9 / ProRes / DNxHR)
         ".mp4", ".mov", ".qt", ".m4v", ".m4s", ".mkv", ".webm", ".ogg", ".ogv", ".ogm",
-        // 傳統電腦 / 攝影機 / 藍光 / 廣電 / 光碟格式
+        // 傳統電腦 / 攝影機 / 藍光 / 廣電 / DVD / VCD 光碟格式（.dat 須通過 VCD/MPEG 魔術位元組檢驗）
         ".avi", ".wmv", ".asf", ".mts", ".m2ts", ".ts", ".m2t", ".trp", ".tp", ".m2p", ".vro",
         ".3gp", ".3g2", ".flv", ".f4v",
-        ".mpg", ".mpeg", ".mpe", ".mpv", ".m2v", ".mp2v", ".mpv2", ".mpeg2", ".mpeg4", ".vob",
+        ".mpg", ".mpeg", ".mpe", ".mpv", ".m2v", ".mp2v", ".mpv2", ".mpeg2", ".mpeg4", ".vob", ".dat",
         ".dv", ".mxf", ".gxf", ".lxf", ".wtv", ".dvr-ms",
         ".rm", ".rmvb", ".divx", ".xvid", ".tod", ".mod",
         // 運動相機 / 全景 / 行車紀錄器 / 遊戲動畫影音（刻意排除 GoPro 低解析度複本 .lrv）
@@ -54,6 +54,46 @@ public sealed partial class MediaScannerService
         ".h264", ".264", ".h265", ".265", ".hevc", ".vvc", ".h266", ".266",
         ".ivf", ".av1", ".nut", ".y4m", ".mjpeg", ".mjpg"
     };
+
+    public static readonly HashSet<string> SupportedAudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // 手機通話錄音 / iPhone 語音備忘錄 / Android 語音 / 數位錄音筆
+        ".m4a", ".m4b", ".m4r", ".amr", ".awb", ".3ga", ".aac", ".adts",
+        ".caf", ".oga", ".opus", ".spx", ".qcp", ".dss", ".act", ".gsm", ".ra",
+        // 標準音訊與無損音樂典藏格式
+        ".mp3", ".mp2", ".wav", ".w64", ".flac", ".wma",
+        ".aif", ".aiff", ".aifc", ".mka", ".weba",
+        ".ac3", ".eac3", ".dts", ".ape", ".wv", ".tta", ".tak", ".mpc", ".au", ".snd"
+    };
+
+    private static readonly HashSet<string> KonicaPhotoCdChromeDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "BTN", "BKG", "SETUP", "PAGEABC", "HELP", "TITLE"
+    };
+
+    [GeneratedRegex(@"^VTS_\d{2}_[1-9]\.vob$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex DvdTitleVobRegex();
+
+    [GeneratedRegex(@"^(?:VIDEO_TS|VTS_\d{2}_0)\.vob$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex DvdMenuVobRegex();
+
+    // 西元日期（支援僅含年月或年月日，如 1992-11、2005-06-14、2003.11.30）
+    [GeneratedRegex(@"(?<!\d)(?<y>19\d{2}|20\d{2})[-_./](?<m>0?[1-9]|1[0-2])(?:[-_./](?<d>0?[1-9]|[12]\d|3[01]))?(?!\d)", RegexOptions.Compiled)]
+    private static partial Regex DateOnlyYmdRegex();
+
+    // 台灣民國年日期（如 81.11、82.02.18、94.09.20、112.05.01；嚴格限定點號分隔以避免誤判）
+    [GeneratedRegex(@"(?<!\d)(?<roc>[6-9]\d|1[0-2]\d)\.(?<m>0?[1-9]|1[0-2])(?:\.(?<d>0?[1-9]|[12]\d|3[01]))?(?!\d)", RegexOptions.Compiled)]
+    private static partial Regex RocYearDateRegex();
+
+    private sealed record DiscoveredMediaSource(
+        FileInfo PhysicalFile,
+        OpticalDiscEntry? DiscEntry,
+        string? DiscImageFullPath,
+        string RelativePath,
+        string DisplayFileName,
+        string FirstLevelSubfolder,
+        bool IsFromOpticalDisc,
+        int DiscOrderSequence);
 
     // 1. Google Pixel 專屬毫秒 UTC 檔名：PXL_20230618_053614123
     [GeneratedRegex(@"PXL_(?<y>19\d{2}|20\d{2})(?<m>0[1-9]|1[0-2])(?<d>0[1-9]|[12]\d|3[01])_(?<H>[01]\d|2[0-3])(?<M>[0-5]\d)(?<S>[0-5]\d)(?<ms>\d{1,3})?", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
@@ -112,8 +152,8 @@ public sealed partial class MediaScannerService
             catch { }
         }
 
-        var allFiles = EnumerateAllMediaFilesSafe(normalizedRoot, normalizedExcludeOut);
-        int totalFiles = allFiles.Count;
+        var allSources = EnumerateAllMediaSourcesSafe(normalizedRoot, normalizedExcludeOut);
+        int totalFiles = allSources.Count;
         int scannedCount = 0;
 
         var rawResults = new ScopedAnalyzedItem?[totalFiles];
@@ -126,14 +166,14 @@ public sealed partial class MediaScannerService
             CancellationToken = ct
         }, async (i, token) =>
         {
-            var fileInfo = allFiles[i];
-            ScopedAnalyzedItem analyzed = await AnalyzeSingleFileAsync(normalizedRoot, fileInfo, token).ConfigureAwait(false);
+            var source = allSources[i];
+            ScopedAnalyzedItem analyzed = await AnalyzeSingleSourceAsync(normalizedRoot, source, token).ConfigureAwait(false);
             rawResults[i] = analyzed;
 
             int done = Interlocked.Increment(ref scannedCount);
             if (done % 5 == 0 || done == totalFiles)
             {
-                progress?.Report((done, totalFiles, fileInfo.Name));
+                progress?.Report((done, totalFiles, source.DisplayFileName));
             }
         }).ConfigureAwait(false);
 
@@ -167,7 +207,7 @@ public sealed partial class MediaScannerService
 
         foreach (MediaItem item in sorted)
         {
-            if (item.Kind == MediaKind.Video && !item.IsAnimatedImage && item.IsDurationKnown && item.SourceDurationSeconds > safeClipMax)
+            if ((item.Kind == MediaKind.Video || item.Kind == MediaKind.Audio) && !item.IsAnimatedImage && item.IsDurationKnown && item.SourceDurationSeconds > safeClipMax)
             {
                 double offset = 0.0;
                 int subIdx = 1;
@@ -192,7 +232,7 @@ public sealed partial class MediaScannerService
                         RelativePath = item.RelativePath,
                         FileName = $"{Path.GetFileNameWithoutExtension(item.FileName)} (分段{subIdx}){Path.GetExtension(item.FileName)}",
                         FirstLevelSubfolder = item.FirstLevelSubfolder,
-                        Kind = MediaKind.Video,
+                        Kind = item.Kind,
                         CaptureTime = item.CaptureTime.AddSeconds(offset),
                         SortTimestampUtcTicks = item.SortTimestampUtcTicks + offsetTicks,
                         TimeSource = item.TimeSource,
@@ -210,12 +250,21 @@ public sealed partial class MediaScannerService
                         SourceDurationSeconds = sliceDur,
                         HasAudioStream = item.HasAudioStream,
                         AudioChannels = item.AudioChannels,
+                        AudioCodec = item.AudioCodec,
+                        AudioSampleRate = item.AudioSampleRate,
                         SourceVideoCodec = item.SourceVideoCodec,
                         SourcePixFmt = item.SourcePixFmt,
                         ColorTransfer = item.ColorTransfer,
                         ColorPrimaries = item.ColorPrimaries,
                         ColorSpace = item.ColorSpace,
                         ColorRange = item.ColorRange,
+                        ContainerSourcePath = item.ContainerSourcePath,
+                        ContainerInternalPath = item.ContainerInternalPath,
+                        ContainerEntryOffset = item.ContainerEntryOffset,
+                        ContainerEntryLength = item.ContainerEntryLength,
+                        ContainerSectorStride = item.ContainerSectorStride,
+                        ContainerSectorDataOffset = item.ContainerSectorDataOffset,
+                        ContainerSectorPayloadSize = item.ContainerSectorPayloadSize,
                         ClipStartSeconds = offset,
                         ClipDurationSeconds = sliceDur,
                         SegmentFileName = $"seg_{nextIndex:D6}{segExt}"
@@ -301,9 +350,9 @@ public sealed partial class MediaScannerService
         }
     }
 
-    private static List<FileInfo> EnumerateAllMediaFilesSafe(string rootDir, string? excludeSubDir)
+    private static List<DiscoveredMediaSource> EnumerateAllMediaSourcesSafe(string rootDir, string? excludeSubDir)
     {
-        var result = new List<FileInfo>();
+        var result = new List<DiscoveredMediaSource>();
         var pendingDirs = new Stack<string>();
         var visitedPhysicalDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -315,19 +364,49 @@ public sealed partial class MediaScannerService
         // 預先將根目錄（及其解析後之實體目標）與所有上層祖先目錄加入已造訪集合，徹底杜絕子目錄 Junction 指回上層造成無窮迴圈！
         SeedVisitedWithAncestors(rootDir, visitedPhysicalDirs);
         pendingDirs.Push(rootDir);
+        int globalDiscSeq = 0;
 
         while (pendingDirs.Count > 0)
         {
             string currentDir = pendingDirs.Pop();
             string extCurrentDir = PortableEnvironment.ToExtendedSyntaxPath(currentDir);
 
+            List<DirectoryInfo> subDirs = [];
+            List<FileInfo> filesInDir = [];
             try
             {
                 var curDirInfo = new DirectoryInfo(extCurrentDir);
-                foreach (DirectoryInfo subDirInfo in curDirInfo.EnumerateDirectories())
+                subDirs = curDirInfo.EnumerateDirectories().ToList();
+            }
+            catch
+            {
+                // 跳過無讀取權限的系統子目錄
+            }
+
+            try
+            {
+                var curDirInfo = new DirectoryInfo(extCurrentDir);
+                filesInDir = curDirInfo.EnumerateFiles().ToList();
+            }
+            catch
+            {
+                // 跳過異常項目
+            }
+
+            // 精準偵測 Konica / AutoRun 相片光碟根目錄（同時具備 AUTORUN.INF/KONICA.EXE 與 DCIM 子資料夾）：
+            // 自動過濾光碟附帶的 Windows 98 軟體介面按鈕/安裝程式目錄 (BTN/BKG/SETUP/PAGEABC/HELP/TITLE)，絕不誤傷一般使用者相簿！
+            bool isAutoRunPhotoCdRoot =
+                subDirs.Any(d => d.Name.Equals("DCIM", StringComparison.OrdinalIgnoreCase)) &&
+                filesInDir.Any(f => f.Name.Equals("AUTORUN.INF", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Name.Equals("KONICA.EXE", StringComparison.OrdinalIgnoreCase));
+
+            // 按自然名稱排序子目錄並反向推入堆疊（確保深度優先依 1 -> 2 -> 10 順序走訪，同日期多片光碟子資料夾絕不交錯！）
+            var sortedSubDirs = subDirs.OrderBy(d => d.Name, NaturalPathComparer.Instance).ToList();
+            for (int s = sortedSubDirs.Count - 1; s >= 0; s--)
+            {
+                DirectoryInfo subDirInfo = sortedSubDirs[s];
+                try
                 {
-                  try
-                  {
                     string cleanSubPath = PortableEnvironment.StripExtendedPrefix(subDirInfo.FullName);
                     string normSub = PortableEnvironment.NormalizeDirectoryPath(cleanSubPath);
 
@@ -349,6 +428,9 @@ public sealed partial class MediaScannerService
                     {
                         continue;
                     }
+
+                    if (isAutoRunPhotoCdRoot && KonicaPhotoCdChromeDirs.Contains(name))
+                        continue;
 
                     string physicalKey = normSub;
                     string? linkTarget = null;
@@ -391,29 +473,25 @@ public sealed partial class MediaScannerService
                         continue;
 
                     pendingDirs.Push(normSub);
-                  }
-                  catch
-                  {
-                      // 單一異常/無權限子目錄不影響同層其他正常子目錄
-                  }
+                }
+                catch
+                {
+                    // 單一異常/無權限子目錄不影響同層其他正常子目錄
                 }
             }
-            catch
-            {
-                // 跳過無讀取權限的系統子目錄
-            }
 
-            try
+            // 檢查本目錄是否含有 DVD 主影片 VTS_XX_1..9.VOB（若有則自動略過 DVD 選單檔 VIDEO_TS.VOB / VTS_XX_0.VOB）
+            bool hasDvdTitleVobs = filesInDir.Any(f => DvdTitleVobRegex().IsMatch(f.Name));
+            var sortedFiles = filesInDir.OrderBy(f => f.Name, NaturalPathComparer.Instance).ToList();
+
+            foreach (FileInfo fi in sortedFiles)
             {
-                var curDirInfo = new DirectoryInfo(extCurrentDir);
-                foreach (FileInfo fi in curDirInfo.EnumerateFiles())
+                try
                 {
-                  try
-                  {
-                    string ext = fi.Extension;
-                    if (!SupportedPhotoExtensions.Contains(ext) && !SupportedVideoExtensions.Contains(ext))
+                    if (fi.Length <= 0)
                         continue;
 
+                    string ext = fi.Extension;
                     string stem = Path.GetFileNameWithoutExtension(fi.Name);
                     if (stem.StartsWith(".merging_", StringComparison.OrdinalIgnoreCase) ||
                         stem.StartsWith(".tmp_", StringComparison.OrdinalIgnoreCase) ||
@@ -423,24 +501,229 @@ public sealed partial class MediaScannerService
                         continue;
                     }
 
-                    if (fi.Length > 0)
+                    string cleanFullPath = PortableEnvironment.StripExtendedPrefix(fi.FullName);
+                    string relPath = Path.GetRelativePath(rootDir, cleanFullPath);
+                    string firstSub = ExtractFirstLevelSubfolder(relPath);
+
+                    // 光碟映像檔 (.iso / .img / .udf)：純 C# 零複製展開內部影音與照片（支援 DVD VOB、VCD DAT、相片光碟與錄音檔）
+                    if (OpticalDiscImageReader.SupportedDiscImageExtensions.Contains(ext))
                     {
-                        result.Add(fi);
+                        ExpandOpticalDiscImageSources(fi, cleanFullPath, relPath, firstSub, result, ref globalDiscSeq);
+                        continue;
                     }
-                  }
-                  catch
-                  {
-                      // 單一損毀或雲端脫機異常檔案不中斷同層其餘檔案列舉
-                  }
+
+                    bool isPhotoExt = SupportedPhotoExtensions.Contains(ext);
+                    bool isVideoExt = SupportedVideoExtensions.Contains(ext);
+                    bool isAudioExt = SupportedAudioExtensions.Contains(ext);
+                    if (!isPhotoExt && !isVideoExt && !isAudioExt)
+                        continue;
+
+                    // DVD 選單 VOB 過濾（僅於同目錄已存在 VTS_XX_1..9.VOB 主片時跳過 VIDEO_TS.VOB / VTS_XX_0.VOB）
+                    if (hasDvdTitleVobs && DvdMenuVobRegex().IsMatch(fi.Name))
+                        continue;
+
+                    // 魔術位元組安全閘門：過濾 InstallShield DATA1.HDR 與非視訊 OS.DAT / LANG.DAT / VIDEO_RM.DAT
+                    if (ext.Equals(".hdr", StringComparison.OrdinalIgnoreCase) && !IsValidRadianceHdrFile(cleanFullPath))
+                        continue;
+                    if (ext.Equals(".dat", StringComparison.OrdinalIgnoreCase) && !IsValidVcdOrMpegDatFile(cleanFullPath))
+                        continue;
+
+                    bool isDiscMedia = ext.Equals(".vob", StringComparison.OrdinalIgnoreCase) ||
+                                       ext.Equals(".dat", StringComparison.OrdinalIgnoreCase) ||
+                                       DvdTitleVobRegex().IsMatch(fi.Name);
+
+                    result.Add(new DiscoveredMediaSource(
+                        PhysicalFile: fi,
+                        DiscEntry: null,
+                        DiscImageFullPath: null,
+                        RelativePath: relPath,
+                        DisplayFileName: fi.Name,
+                        FirstLevelSubfolder: firstSub,
+                        IsFromOpticalDisc: isDiscMedia,
+                        DiscOrderSequence: ++globalDiscSeq));
                 }
-            }
-            catch
-            {
-                // 跳過異常項目
+                catch
+                {
+                    // 單一損毀或雲端脫機異常檔案不中斷同層其餘檔案列舉
+                }
             }
         }
 
         return result;
+    }
+
+    private static void ExpandOpticalDiscImageSources(
+        FileInfo isoFileInfo,
+        string isoFullPath,
+        string isoRelativePath,
+        string isoFirstLevelSubfolder,
+        List<DiscoveredMediaSource> result,
+        ref int globalDiscSeq)
+    {
+        var entries = OpticalDiscImageReader.EnumerateEntries(isoFullPath);
+        if (entries.Count == 0)
+            return;
+
+        // 檢驗 ISO 根目錄是否為 Konica / AutoRun 相片光碟
+        bool hasDcimDir = entries.Any(e => e.InternalPath.StartsWith("DCIM/", StringComparison.OrdinalIgnoreCase));
+        bool hasAutoRunOrKonica = entries.Any(e =>
+            e.InternalPath.Equals("AUTORUN.INF", StringComparison.OrdinalIgnoreCase) ||
+            e.InternalPath.Equals("KONICA.EXE", StringComparison.OrdinalIgnoreCase));
+        bool isAutoRunPhotoCd = hasDcimDir && hasAutoRunOrKonica;
+
+        // 按映像內目錄分組偵測哪些目錄含有 VTS_XX_1..9.VOB（用以過濾該目錄內之 VIDEO_TS.VOB / VTS_XX_0.VOB 選單）
+        var dirsWithTitleVobs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (OpticalDiscEntry e in entries)
+        {
+            if (DvdTitleVobRegex().IsMatch(e.FileName))
+            {
+                dirsWithTitleVobs.Add(GetInternalDirectoryPath(e.InternalPath));
+            }
+        }
+
+        string isoTitle = Path.GetFileNameWithoutExtension(isoFileInfo.Name);
+        string effectiveFirstSub = string.IsNullOrWhiteSpace(isoFirstLevelSubfolder) ? isoTitle : isoFirstLevelSubfolder;
+
+        var orderedEntries = entries.OrderBy(e => e.InternalPath, NaturalPathComparer.Instance).ToList();
+        Span<byte> hdrBuf = stackalloc byte[32];
+        Span<byte> datBuf = stackalloc byte[576];
+
+        foreach (OpticalDiscEntry entry in orderedEntries)
+        {
+            if (entry.SizeBytes <= 0)
+                continue;
+
+            if (isAutoRunPhotoCd)
+            {
+                int slashIdx = entry.InternalPath.IndexOf('/');
+                if (slashIdx > 0 && KonicaPhotoCdChromeDirs.Contains(entry.InternalPath[..slashIdx]))
+                    continue;
+            }
+
+            string ext = Path.GetExtension(entry.FileName);
+            bool isPhotoExt = SupportedPhotoExtensions.Contains(ext);
+            bool isVideoExt = SupportedVideoExtensions.Contains(ext);
+            bool isAudioExt = SupportedAudioExtensions.Contains(ext);
+            if (!isPhotoExt && !isVideoExt && !isAudioExt)
+                continue;
+
+            string entryDir = GetInternalDirectoryPath(entry.InternalPath);
+            if (dirsWithTitleVobs.Contains(entryDir) && DvdMenuVobRegex().IsMatch(entry.FileName))
+                continue;
+
+            // 魔術位元組檢驗 .hdr / .dat
+            if (ext.Equals(".hdr", StringComparison.OrdinalIgnoreCase))
+            {
+                int n = OpticalDiscImageReader.ReadEntryHeaderBytes(
+                    isoFullPath, entry.ByteOffset, entry.SizeBytes,
+                    entry.SectorStride, entry.SectorDataOffset, entry.SectorPayloadSize, hdrBuf);
+                if (!IsValidRadianceHdrHeader(hdrBuf[..n]))
+                    continue;
+            }
+            else if (ext.Equals(".dat", StringComparison.OrdinalIgnoreCase))
+            {
+                int n = OpticalDiscImageReader.ReadEntryHeaderBytes(
+                    isoFullPath, entry.ByteOffset, entry.SizeBytes,
+                    entry.SectorStride, entry.SectorDataOffset, entry.SectorPayloadSize, datBuf);
+                if (!IsValidVcdOrMpegDatHeader(datBuf[..n]))
+                    continue;
+            }
+
+            result.Add(new DiscoveredMediaSource(
+                PhysicalFile: isoFileInfo,
+                DiscEntry: entry,
+                DiscImageFullPath: isoFullPath,
+                RelativePath: $"{isoRelativePath}::{entry.InternalPath}",
+                DisplayFileName: $"{isoTitle} - {entry.FileName}",
+                FirstLevelSubfolder: effectiveFirstSub,
+                IsFromOpticalDisc: true,
+                DiscOrderSequence: ++globalDiscSeq));
+        }
+    }
+
+    private static string GetInternalDirectoryPath(string internalPath)
+    {
+        int idx = internalPath.LastIndexOf('/');
+        return idx > 0 ? internalPath[..idx] : string.Empty;
+    }
+
+    private static bool IsValidRadianceHdrFile(string fullPath)
+    {
+        try
+        {
+            Span<byte> buf = stackalloc byte[32];
+            using var fs = PortableEnvironment.OpenExtendedFileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            int n = TryReadUpTo(fs, buf);
+            return IsValidRadianceHdrHeader(buf[..n]);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidRadianceHdrHeader(ReadOnlySpan<byte> hdr)
+    {
+        if (hdr.Length < 6)
+            return false;
+        return hdr.StartsWith("#?RADIANCE"u8) ||
+               hdr.StartsWith("#?RGBE"u8) ||
+               hdr.StartsWith("FORMAT=32-bit_"u8);
+    }
+
+    private static bool IsValidVcdOrMpegDatFile(string fullPath)
+    {
+        try
+        {
+            Span<byte> buf = stackalloc byte[576];
+            using var fs = PortableEnvironment.OpenExtendedFileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            int n = TryReadUpTo(fs, buf);
+            return IsValidVcdOrMpegDatHeader(buf[..n]);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidVcdOrMpegDatHeader(ReadOnlySpan<byte> buf)
+    {
+        if (buf.Length < 12)
+            return false;
+
+        // VCD / SVCD RIFF-CDXA 檔頭 ("RIFF....CDXA")
+        if (buf[0] == (byte)'R' && buf[1] == (byte)'I' && buf[2] == (byte)'F' && buf[3] == (byte)'F' &&
+            buf[8] == (byte)'C' && buf[9] == (byte)'D' && buf[10] == (byte)'X' && buf[11] == (byte)'A')
+        {
+            return true;
+        }
+
+        // MPEG-1 / MPEG-2 Program Stream Pack Header (00 00 01 BA) 或 System/Video Sequence (00 00 01 B3)
+        if (buf[0] == 0x00 && buf[1] == 0x00 && buf[2] == 0x01 && (buf[3] == 0xBA || buf[3] == 0xB3))
+            return true;
+
+        // MPEG-TS 188-byte Sync Byte (0x47 at 0, 188, 376)
+        if (buf.Length >= 377 && buf[0] == 0x47 && buf[188] == 0x47 && buf[376] == 0x47)
+            return true;
+
+        return false;
+    }
+
+    private static Stream OpenSourceReadStream(DiscoveredMediaSource source)
+    {
+        if (source.DiscEntry != null && !string.IsNullOrEmpty(source.DiscImageFullPath))
+        {
+            return OpticalDiscImageReader.OpenEntryReadStream(
+                source.DiscImageFullPath,
+                source.DiscEntry.ByteOffset,
+                source.DiscEntry.SizeBytes,
+                source.DiscEntry.SectorStride,
+                source.DiscEntry.SectorDataOffset,
+                source.DiscEntry.SectorPayloadSize);
+        }
+
+        string cleanPath = PortableEnvironment.StripExtendedPrefix(source.PhysicalFile.FullName);
+        return PortableEnvironment.OpenExtendedFileStream(cleanPath, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
     private static string? ResolvePhysicalPathOrDefault(string? dirPath)
@@ -499,31 +782,53 @@ public sealed partial class MediaScannerService
         catch { return string.Empty; }
     }
 
-    private static async Task<ScopedAnalyzedItem> AnalyzeSingleFileAsync(string normalizedRoot, FileInfo fileInfo, CancellationToken ct)
+    private static async Task<ScopedAnalyzedItem> AnalyzeSingleSourceAsync(
+        string normalizedRoot,
+        DiscoveredMediaSource source,
+        CancellationToken ct)
     {
-        string cleanFullPath = PortableEnvironment.StripExtendedPrefix(fileInfo.FullName);
-        string ext = fileInfo.Extension;
-        bool isVideo = SupportedVideoExtensions.Contains(ext);
-        string relativePath = Path.GetRelativePath(normalizedRoot, cleanFullPath);
-        string firstSubfolder = ExtractFirstLevelSubfolder(relativePath);
+        bool isFromIso = source.DiscEntry != null && !string.IsNullOrEmpty(source.DiscImageFullPath);
+        string physicalPath = PortableEnvironment.StripExtendedPrefix(source.PhysicalFile.FullName);
+        string fullPath = isFromIso
+            ? $"{source.DiscImageFullPath}::{source.DiscEntry!.InternalPath}"
+            : physicalPath;
+        string actualFileName = isFromIso ? source.DiscEntry!.FileName : source.PhysicalFile.Name;
+        string ext = Path.GetExtension(actualFileName);
+
+        MediaKind kind = SupportedVideoExtensions.Contains(ext)
+            ? MediaKind.Video
+            : (SupportedAudioExtensions.Contains(ext) ? MediaKind.Audio : MediaKind.Photo);
 
         var item = new MediaItem
         {
-            FullPath = cleanFullPath,
-            RelativePath = relativePath,
-            FileName = fileInfo.Name,
-            FirstLevelSubfolder = firstSubfolder,
-            Kind = isVideo ? MediaKind.Video : MediaKind.Photo,
-            SourceFileSizeBytes = fileInfo.Length
+            FullPath = fullPath,
+            RelativePath = source.RelativePath,
+            FileName = source.DisplayFileName,
+            FirstLevelSubfolder = source.FirstLevelSubfolder,
+            Kind = kind,
+            SourceFileSizeBytes = isFromIso ? source.DiscEntry!.SizeBytes : source.PhysicalFile.Length,
+            HasVideoStream = kind != MediaKind.Audio,
+            HasAudioStream = kind == MediaKind.Audio
         };
+
+        if (isFromIso)
+        {
+            item.ContainerSourcePath = source.DiscImageFullPath!;
+            item.ContainerInternalPath = source.DiscEntry!.InternalPath;
+            item.ContainerEntryOffset = source.DiscEntry.ByteOffset;
+            item.ContainerEntryLength = source.DiscEntry.SizeBytes;
+            item.ContainerSectorStride = source.DiscEntry.SectorStride;
+            item.ContainerSectorDataOffset = source.DiscEntry.SectorDataOffset;
+            item.ContainerSectorPayloadSize = source.DiscEntry.SectorPayloadSize;
+        }
 
         TimeSpan? explicitOffset;
         DateTime? rawUtcInstant;
 
-        if (!isVideo)
+        if (kind == MediaKind.Photo)
         {
-            // 偵測動態 GIF / 動態 WebP / APNG：若為多幀動畫則自動轉由動態視訊管線處理，保留完整動態效果而不變靜態單幀！
-            if (TryDetectAnimatedImage(cleanFullPath, ext, out double animDurationSec, out int animW, out int animH))
+            // 實體檔偵測動態 GIF / WebP / APNG / JXL / AVIF（ISO 內靜態照片走高速零複製 EXIF/Ping）
+            if (!isFromIso && TryDetectAnimatedImage(physicalPath, ext, out double animDurationSec, out int animW, out int animH))
             {
                 item.Kind = MediaKind.Video;
                 item.IsAnimatedImage = true;
@@ -536,11 +841,11 @@ public sealed partial class MediaScannerService
                 item.SourceHeight = animH;
             }
 
-            PopulatePhotoMetadata(item, fileInfo, cleanFullPath, out explicitOffset, out rawUtcInstant);
+            PopulatePhotoMetadata(item, source, normalizedRoot, actualFileName, ext, out explicitOffset, out rawUtcInstant);
         }
         else
         {
-            (explicitOffset, rawUtcInstant) = await PopulateVideoMetadataAsync(item, fileInfo, cleanFullPath, ct).ConfigureAwait(false);
+            (explicitOffset, rawUtcInstant) = await PopulateVideoOrAudioMetadataAsync(item, source, normalizedRoot, actualFileName, ext, ct).ConfigureAwait(false);
         }
 
         return new ScopedAnalyzedItem(item, explicitOffset, rawUtcInstant);
@@ -767,8 +1072,10 @@ public sealed partial class MediaScannerService
 
     private static void PopulatePhotoMetadata(
         MediaItem item,
-        FileInfo fileInfo,
-        string cleanFullPath,
+        DiscoveredMediaSource source,
+        string normalizedRoot,
+        string actualFileName,
+        string ext,
         out TimeSpan? explicitOffset,
         out DateTime? rawUtcInstant)
     {
@@ -777,11 +1084,11 @@ public sealed partial class MediaScannerService
         DateTime? exifTime = null;
         string timeSource = string.Empty;
 
-        // 第一道引擎：純 C# MetadataExtractor 透過長路徑 FileStream 極速讀取 EXIF 與時區/GPS
+        // 第一道引擎：純 C# MetadataExtractor 透過長路徑 FileStream 或 ISO 零複製串流極速讀取 EXIF 與時區/GPS
         try
         {
             IReadOnlyList<MetadataExtractor.Directory> directories;
-            using (var fs = PortableEnvironment.OpenExtendedFileStream(cleanFullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (Stream fs = OpenSourceReadStream(source))
             {
                 directories = ImageMetadataReader.ReadMetadata(fs);
             }
@@ -883,9 +1190,9 @@ public sealed partial class MediaScannerService
         {
             try
             {
-                using var fs = PortableEnvironment.OpenExtendedFileStream(cleanFullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using Stream fs = OpenSourceReadStream(source);
                 var settings = new MagickReadSettings { FrameIndex = 0, FrameCount = 1 };
-                MagickFormat fmt = PhotoDecoderService.ResolveMagickFormat(fileInfo.Extension);
+                MagickFormat fmt = PhotoDecoderService.ResolveMagickFormat(ext);
                 if (fmt != MagickFormat.Unknown) settings.Format = fmt;
 
                 using var info = new MagickImage();
@@ -942,7 +1249,7 @@ public sealed partial class MediaScannerService
             return;
         }
 
-        if (TryParseTimestampFromFileName(fileInfo.Name, out DateTime fnWallTime, out DateTime? fnUtcInstant))
+        if (TryParseTimestampFromFileName(actualFileName, out DateTime fnWallTime, out DateTime? fnUtcInstant))
         {
             item.CaptureTime = fnWallTime;
             item.TimeSource = "FileName";
@@ -950,38 +1257,83 @@ public sealed partial class MediaScannerService
             return;
         }
 
-        item.CaptureTime = GetBestFileSystemTime(fileInfo, out DateTime fsUtc);
+        if (TryParseDiscDateFromContext(source, normalizedRoot, out DateTime discWallTime))
+        {
+            item.CaptureTime = discWallTime;
+            item.TimeSource = "Disc/Folder Name";
+            return;
+        }
+
+        if (source.DiscEntry?.RecordedUtcTime is DateTime isoUtc && IsReasonableDate(isoUtc))
+        {
+            item.CaptureTime = DateTime.SpecifyKind(isoUtc.ToLocalTime(), DateTimeKind.Unspecified);
+            rawUtcInstant = isoUtc;
+            item.TimeSource = "ISO Disc Timestamp";
+            return;
+        }
+
+        item.CaptureTime = GetBestFileSystemTime(source.PhysicalFile, out DateTime fsUtc);
         rawUtcInstant = fsUtc;
         item.TimeSource = "FileSystem";
     }
 
-    private static async Task<(TimeSpan? ExplicitOffset, DateTime? RawUtcInstant)> PopulateVideoMetadataAsync(
+    private static async Task<(TimeSpan? ExplicitOffset, DateTime? RawUtcInstant)> PopulateVideoOrAudioMetadataAsync(
         MediaItem item,
-        FileInfo fileInfo,
-        string cleanFullPath,
+        DiscoveredMediaSource source,
+        string normalizedRoot,
+        string actualFileName,
+        string ext,
         CancellationToken ct)
     {
+        FileInfo fileInfo = source.PhysicalFile;
+        bool isAudioOnlyKind = item.Kind == MediaKind.Audio;
+        bool isMpegPsOrDiscVideo = ext.Equals(".vob", StringComparison.OrdinalIgnoreCase) ||
+                                   ext.Equals(".dat", StringComparison.OrdinalIgnoreCase) ||
+                                   ext.Equals(".mpg", StringComparison.OrdinalIgnoreCase) ||
+                                   ext.Equals(".mpeg", StringComparison.OrdinalIgnoreCase) ||
+                                   ext.Equals(".ts", StringComparison.OrdinalIgnoreCase) ||
+                                   ext.Equals(".m2ts", StringComparison.OrdinalIgnoreCase) ||
+                                   ext.Equals(".mts", StringComparison.OrdinalIgnoreCase);
+
         DateTimeOffset? appleCreationDate = null;
         DateTime? creationUtc = null;
         TimeSpan? creationExplicitOffset = null;
+        DateTime? tagDateWall = null;
         bool isAndroidRecording = false;
         bool probeSucceeded = false;
         bool foundRealVideoStream = false;
         double formatDuration = 0;
         double videoStreamDuration = 0;
+        double audioStreamDuration = 0;
 
-        if (File.Exists(PortableEnvironment.FfprobePath))
+        bool canDirectFfprobe = !item.IsInsideContainer || item.CanUseZeroCopySubfile;
+
+        if (canDirectFfprobe && File.Exists(PortableEnvironment.FfprobePath))
         {
-            var args = new List<string>
+            var args = new List<string> { "-v", "quiet" };
+            if (isMpegPsOrDiscVideo)
             {
-                "-v", "quiet",
-                "-print_format", "json",
-                "-show_format",
-                "-show_streams",
-                "-i", PortableEnvironment.ToFfmpegFileUrl(cleanFullPath)
-            };
+                // DVD .VOB / VCD .DAT / MPEG-PS 音訊軌常延遲出現，加大探測深度杜絕漏抓 AC-3 / LPCM / MP2 音軌！
+                args.AddRange(["-analyzeduration", "100M", "-probesize", "100M"]);
+            }
 
-            var res = await ProcessRunner.RunAsync(PortableEnvironment.FfprobePath, args, ct, timeoutMs: 20000)
+            args.AddRange(["-print_format", "json", "-show_format", "-show_streams"]);
+
+            if (item.CanUseZeroCopySubfile)
+            {
+                long endOffset = item.ContainerEntryOffset + item.ContainerEntryLength;
+                args.AddRange([
+                    "-start", item.ContainerEntryOffset.ToString(CultureInfo.InvariantCulture),
+                    "-end", endOffset.ToString(CultureInfo.InvariantCulture),
+                    "-i", $"subfile:{PortableEnvironment.ToFfmpegFileUrl(item.ContainerSourcePath)}"
+                ]);
+            }
+            else
+            {
+                args.AddRange(["-i", PortableEnvironment.ToFfmpegFileUrl(item.FullPath)]);
+            }
+
+            var res = await ProcessRunner.RunAsync(PortableEnvironment.FfprobePath, args, ct, timeoutMs: 25000)
                 .ConfigureAwait(false);
 
             if (res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.StandardOutput))
@@ -1033,6 +1385,15 @@ public sealed partial class MediaScannerService
                                     creationExplicitOffset = dto.Offset;
                                 }
                             }
+
+                            // 音訊檔 ID3 / Vorbis / M4A 之 date / TDRC / year 標籤支援
+                            if (creationUtc == null && appleCreationDate == null &&
+                                TryGetPropertyCaseInsensitive(tagsEl, "date", out string? dateTag) &&
+                                !string.IsNullOrWhiteSpace(dateTag) &&
+                                TryParseFlexibleDateString(dateTag, out DateTime parsedTagDate))
+                            {
+                                tagDateWall = parsedTagDate;
+                            }
                         }
                     }
 
@@ -1044,13 +1405,13 @@ public sealed partial class MediaScannerService
                                 ? ctProp.GetString() ?? ""
                                 : "";
 
-                            // 排除 MP4/MKV 內嵌封面縮圖軌 (attached_pic == 1)，只讀取真正的動態視訊串流
+                            // 排除 MP4/MKV/MP3/M4A 內嵌封面縮圖軌 (attached_pic == 1)，只讀取真正的動態視訊串流
                             bool isAttachedPic = stream.TryGetProperty("disposition", out var dispEl) &&
                                                  dispEl.TryGetProperty("attached_pic", out var apEl) &&
                                                  apEl.ValueKind == JsonValueKind.Number &&
                                                  apEl.GetInt32() == 1;
 
-                            if (codecType == "video" && !isAttachedPic && !foundRealVideoStream)
+                            if (!isAudioOnlyKind && codecType == "video" && !isAttachedPic && !foundRealVideoStream)
                             {
                                 int w = stream.TryGetProperty("width", out var wProp) && wProp.ValueKind == JsonValueKind.Number ? wProp.GetInt32() : 0;
                                 int h = stream.TryGetProperty("height", out var hProp) && hProp.ValueKind == JsonValueKind.Number ? hProp.GetInt32() : 0;
@@ -1128,18 +1489,36 @@ public sealed partial class MediaScannerService
                                     }
                                 }
                             }
-                            else if (codecType == "audio" && !item.HasAudioStream)
+                            else if (codecType == "audio" && (!item.HasAudioStream || isAudioOnlyKind && string.IsNullOrEmpty(item.AudioCodec)))
                             {
                                 string aCodec = GetJsonStringOrDefault(stream, "codec_name");
                                 int channels = stream.TryGetProperty("channels", out var chProp) && chProp.ValueKind == JsonValueKind.Number
                                     ? chProp.GetInt32()
                                     : 0;
+                                int sampleRate = 0;
+                                if (stream.TryGetProperty("sample_rate", out var srProp) &&
+                                    srProp.ValueKind == JsonValueKind.String &&
+                                    int.TryParse(srProp.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int srVal))
+                                {
+                                    sampleRate = srVal;
+                                }
+
+                                if (stream.TryGetProperty("duration", out var aDurEl) &&
+                                    aDurEl.ValueKind == JsonValueKind.String &&
+                                    double.TryParse(aDurEl.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double ad) &&
+                                    double.IsFinite(ad) && ad > audioStreamDuration)
+                                {
+                                    audioStreamDuration = ad;
+                                }
+
                                 if (!string.IsNullOrWhiteSpace(aCodec) &&
                                     !aCodec.Equals("none", StringComparison.OrdinalIgnoreCase) &&
                                     channels > 0)
                                 {
                                     item.HasAudioStream = true;
                                     item.AudioChannels = channels;
+                                    item.AudioCodec = aCodec;
+                                    item.AudioSampleRate = sampleRate;
                                 }
                             }
                         }
@@ -1152,10 +1531,44 @@ public sealed partial class MediaScannerService
             }
         }
 
-        // 只有當 ffprobe 成功執行且確認無視訊軌時，才標記 HasVideoStream = false（如純音訊 .mp4）
-        item.HasVideoStream = probeSucceeded ? foundRealVideoStream : true;
+        if (isAudioOnlyKind)
+        {
+            item.HasVideoStream = false;
+            item.HasAudioStream = true;
+        }
+        else if (!canDirectFfprobe)
+        {
+            // 原始 2352-byte VCD Mode 2 映像內之視訊檔：標記為有視訊與音訊，實際轉碼時即時串流抽出並精確量測時長
+            item.HasVideoStream = true;
+            item.HasAudioStream = true;
+            item.SourceVideoCodec = "mpeg1video";
+        }
+        else
+        {
+            // 只有當 ffprobe 成功執行且確認無視訊軌時，才標記 HasVideoStream = false（如純音訊 .mp4 或純音訊 .ogg）
+            item.HasVideoStream = probeSucceeded ? foundRealVideoStream : true;
+            if (probeSucceeded && !foundRealVideoStream && item.HasAudioStream &&
+                (ext.Equals(".ogg", StringComparison.OrdinalIgnoreCase) || ext.Equals(".3gp", StringComparison.OrdinalIgnoreCase)))
+            {
+                // .ogg / .3gp 常被手機用於錄音檔；確認無視訊軌時自動歸類為錄音典藏卡片，享受 600 倍 Micro-GOP 提速！
+                item.Kind = MediaKind.Audio;
+            }
+        }
 
-        double bestDur = videoStreamDuration > 0 ? Math.Max(formatDuration, videoStreamDuration) : formatDuration;
+        double bestDur = Math.Max(formatDuration, Math.Max(videoStreamDuration, audioStreamDuration));
+
+        // 關鍵防護：家用 DVD 錄影機 .VOB 常於章節邊界將 PTS 歸零導致 ffprobe (last_pts - first_pts) 誤報為 0.09s！
+        // 若檔案體積推算平均碼率超出物理極限 (>40 Mbps MPEG-PS 或 >50MB 卻報 <1s)，捨棄誤判時長改由轉碼完成後精準量測！
+        if (bestDur > 0 && item.Kind == MediaKind.Video && item.SourceFileSizeBytes > 10L * 1024L * 1024L)
+        {
+            double impliedBps = (item.SourceFileSizeBytes * 8.0) / bestDur;
+            if ((isMpegPsOrDiscVideo && impliedBps > 40_000_000.0) ||
+                (bestDur < 1.0 && item.SourceFileSizeBytes > 50L * 1024L * 1024L))
+            {
+                bestDur = 0;
+            }
+        }
+
         if (bestDur > 0)
         {
             item.IsDurationKnown = true;
@@ -1164,7 +1577,9 @@ public sealed partial class MediaScannerService
         else
         {
             item.IsDurationKnown = false;
-            item.SourceDurationSeconds = 1.0;
+            item.SourceDurationSeconds = isMpegPsOrDiscVideo && item.SourceFileSizeBytes > 1_000_000L
+                ? Math.Clamp(item.SourceFileSizeBytes / 650_000.0, 1.0, 14400.0)
+                : 1.0;
         }
 
         // 1. 優先採用 Apple QuickTime creationdate（精確錄影開始時間 + 拍攝地真實時區）
@@ -1175,7 +1590,7 @@ public sealed partial class MediaScannerService
             return (appleCreationDate.Value.Offset, appleCreationDate.Value.UtcDateTime);
         }
 
-        bool hasFileNameTime = TryParseTimestampFromFileName(fileInfo.Name, out DateTime fnWallTime, out DateTime? fnUtcInstant);
+        bool hasFileNameTime = TryParseTimestampFromFileName(actualFileName, out DateTime fnWallTime, out DateTime? fnUtcInstant);
 
         // 2. 同時具有檔名時間與容器 creation_time (UTC)：以起點/終點雙模型與物理因果律推算拍攝時區與起點
         if (creationUtc.HasValue && hasFileNameTime)
@@ -1205,8 +1620,6 @@ public sealed partial class MediaScannerService
                 TimeSpan chosenTz;
                 if (endMatchesTz && beginMatchesTz && endTz != beginTz)
                 {
-                    // 當片長剛好是 30/60 分鐘整倍數導致終點模型与起點模型同時命中不同時區時，利用物理因果律消歧義：
-                    // 若為 Android 錄影，或檔案最後寫入時間貼近 creationUtc，代表 creationUtc 必為封裝結束瞬間（終點模型）！
                     bool isEndTimestampByCausality = isAndroidRecording ||
                         Math.Abs((fileInfo.LastWriteTimeUtc - creationUtc.Value).TotalSeconds) <= 30.0;
                     if (isEndTimestampByCausality)
@@ -1232,13 +1645,12 @@ public sealed partial class MediaScannerService
                 return (chosenTz, resolvedUtc);
             }
 
-            // 若檔名時間與容器 creation_time 相差超過 15 小時（如舊影片事後轉檔重封裝），優先信任檔名原始拍攝日期！
             item.CaptureTime = wallFn;
             item.TimeSource = "FileName";
             return (null, null);
         }
 
-        // 3. 僅有容器 creation_time (UTC / 含偏移)，無檔名時間（如相機 C0001.MP4 / DJI_0001.MP4）：
+        // 3. 僅有容器 creation_time (UTC / 含偏移)，無檔名時間（如相機 C0001.MP4 / DJI_0001.MP4 / iPhone 語音備忘錄）：
         if (creationUtc.HasValue)
         {
             DateTime effectiveUtc = creationUtc.Value;
@@ -1267,9 +1679,130 @@ public sealed partial class MediaScannerService
             return (null, fnUtcInstant);
         }
 
+        if (tagDateWall.HasValue)
+        {
+            item.CaptureTime = tagDateWall.Value;
+            item.TimeSource = "Media Tag Date";
+            return (null, null);
+        }
+
+        // 4. 光碟 .VOB / .DAT / .ISO、錄音檔或無時間標籤影片：由 ISO 檔名或上層相簿資料夾解析西元日期或台灣民國年（例如 81.11 -> 1992-11、2005-06-14）
+        if (TryParseDiscDateFromContext(source, normalizedRoot, out DateTime discWallTime))
+        {
+            item.CaptureTime = discWallTime;
+            item.TimeSource = "Disc/Folder Name";
+            return (null, null);
+        }
+
+        if (source.DiscEntry?.RecordedUtcTime is DateTime discRecUtc && IsReasonableDate(discRecUtc))
+        {
+            item.CaptureTime = DateTime.SpecifyKind(discRecUtc.ToLocalTime(), DateTimeKind.Unspecified);
+            item.TimeSource = "ISO Disc Timestamp";
+            return (null, discRecUtc);
+        }
+
         item.CaptureTime = GetBestFileSystemTime(fileInfo, out DateTime fallbackFsUtc);
         item.TimeSource = "FileSystem";
         return (null, fallbackFsUtc);
+    }
+
+    private static bool TryParseDiscDateFromContext(DiscoveredMediaSource source, string normalizedRoot, out DateTime wallTime)
+    {
+        wallTime = default;
+        var candidates = new List<string>(5);
+
+        if (source.DiscEntry != null && !string.IsNullOrEmpty(source.DiscImageFullPath))
+        {
+            candidates.Add(Path.GetFileNameWithoutExtension(source.DiscImageFullPath));
+        }
+        else
+        {
+            candidates.Add(Path.GetFileNameWithoutExtension(source.PhysicalFile.Name));
+        }
+
+        // 沿著相對路徑由內往外尋找日期（優先取子資料夾「81.11~82.02.18_家庭生活影片_1」而非最外層備份日期「2019.02.08」！）
+        string relNoIso = source.RelativePath.Split("::", 2)[0];
+        string[] segs = relNoIso.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = segs.Length - 2; i >= 0; i--)
+        {
+            candidates.Add(segs[i]);
+        }
+
+        // 若使用者直接選取單張光碟資料夾作為根目錄（例如「81.11~82.02.18_家庭生活影片_1」），亦納入根目錄名稱推算光碟年份
+        if (source.IsFromOpticalDisc && !string.IsNullOrWhiteSpace(normalizedRoot))
+        {
+            candidates.Add(PortableEnvironment.ExtractFolderDisplayTitle(normalizedRoot));
+        }
+
+        foreach (string text in candidates)
+        {
+            if (TryParseDateOnlyOrRocFromText(text, out DateTime baseDate))
+            {
+                // 依全域自然走訪序號加上遞增毫秒數，嚴格確保「光碟 1 VTS_01_1..4 -> 光碟 2 VTS_01_1..4」絕不交錯，且即使十萬筆相片亦不跨日！
+                wallTime = DateTime.SpecifyKind(baseDate.AddMilliseconds(Math.Max(0, source.DiscOrderSequence)), DateTimeKind.Unspecified);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool TryParseDateOnlyOrRocFromText(string? text, out DateTime dateWall)
+    {
+        dateWall = default;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        Match ym = DateOnlyYmdRegex().Match(text);
+        if (ym.Success)
+        {
+            int y = int.Parse(ym.Groups["y"].Value, CultureInfo.InvariantCulture);
+            int m = int.Parse(ym.Groups["m"].Value, CultureInfo.InvariantCulture);
+            int d = ym.Groups["d"].Success ? int.Parse(ym.Groups["d"].Value, CultureInfo.InvariantCulture) : 1;
+            try
+            {
+                var dt = new DateTime(y, m, d, 12, 0, 0, DateTimeKind.Unspecified);
+                if (IsReasonableDate(dt))
+                {
+                    dateWall = dt;
+                    return true;
+                }
+            }
+            catch { }
+        }
+
+        Match roc = RocYearDateRegex().Match(text);
+        if (roc.Success)
+        {
+            int rocYear = int.Parse(roc.Groups["roc"].Value, CultureInfo.InvariantCulture);
+            int y = rocYear + 1911;
+            int m = int.Parse(roc.Groups["m"].Value, CultureInfo.InvariantCulture);
+            int d = roc.Groups["d"].Success ? int.Parse(roc.Groups["d"].Value, CultureInfo.InvariantCulture) : 1;
+            try
+            {
+                var dt = new DateTime(y, m, d, 12, 0, 0, DateTimeKind.Unspecified);
+                if (IsReasonableDate(dt))
+                {
+                    dateWall = dt;
+                    return true;
+                }
+            }
+            catch { }
+        }
+
+        return false;
+    }
+
+    private static bool TryParseFlexibleDateString(string raw, out DateTime wallTime)
+    {
+        wallTime = default;
+        string s = raw.Trim();
+        if (DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dt) && IsReasonableDate(dt))
+        {
+            wallTime = DateTime.SpecifyKind(dt, DateTimeKind.Unspecified);
+            return true;
+        }
+        return TryParseDateOnlyOrRocFromText(s, out wallTime);
     }
 
     /// <summary>

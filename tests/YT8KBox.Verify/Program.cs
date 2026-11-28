@@ -12,6 +12,7 @@ Console.WriteLine("=============================================================
 
 string sampleSaFolder = @"C:\Users\yidel\Pictures\SA";
 bool onlyStage12 = args.Contains("--stage12", StringComparer.OrdinalIgnoreCase);
+bool onlyStage13 = args.Contains("--stage13", StringComparer.OrdinalIgnoreCase);
 string verifyWorkRoot = Path.Combine(Path.GetTempPath(), $"YT8KBox_DeepAudit_{DateTime.Now:yyyyMMdd_HHmmss}");
 Directory.CreateDirectory(verifyWorkRoot);
 
@@ -42,7 +43,7 @@ try
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
     Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
-    if (!onlyStage12)
+    if (!onlyStage12 && !onlyStage13)
     {
     bool hasRealSaFolder = Directory.Exists(sampleSaFolder) &&
                            Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).Length > 0 &&
@@ -608,9 +609,11 @@ try
     }
 
     // =========================================================================
-    // [階段 12/12] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
+    // [階段 12/13] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
     // =========================================================================
-    Console.WriteLine("\n[階段 12/12] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
+    if (!onlyStage13)
+    {
+    Console.WriteLine("\n[階段 12/13] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
     if (bestEnc.Vendor == GpuVendor.Intel)
     {
         Assert(bestEnc.SupportsEnhancedQuality, "Intel UHD 770 / 現代 QSV 必須成功探測並啟用進階最高保真模式 (SupportsEnhancedQuality=true)");
@@ -793,9 +796,184 @@ try
         : double.Parse(avgStr, System.Globalization.CultureInfo.InvariantCulture);
     Console.WriteLine($"  -> 8K 10-bit 客觀保真度實測 ({bestEnc.FfmpegEncoderName}): PSNR = {psnrAvg:F2} dB (編碼耗時 {swPsnr.ElapsedMilliseconds} ms)");
     Assert(psnrAvg >= 43.0, $"8K 10-bit 客觀保真度 PSNR ({psnrAvg:F2} dB) 低於最高保真門檻 43.0 dB！");
+    }
+
+    // =========================================================================
+    // [階段 13/13] 光碟 .VOB / .ISO 零複製直讀、各式通話錄音/語音檔極速典藏卡片、垃圾檔防誤抓、民國年排序與「分 Part 滾動合併即時釋放暫存」實測
+    // =========================================================================
+    Console.WriteLine("\n[階段 13/13] 實測光碟 .VOB / ISO-9660+Joliet 零複製讀取、5 種通話錄音極速封裝、垃圾檔過濾與分 Part 滾動合併即時釋放暫存...");
+
+    // 13a. 台灣民國年與光碟日期推算驗證
+    Assert(MediaScannerService.TryParseDateOnlyOrRocFromText("81.11~82.02.18_家庭生活影片_1", out DateTime roc81) && roc81.Year == 1992 && roc81.Month == 11,
+        $"民國 81.11 應解析為 1992-11，實際: {roc81}");
+    Assert(MediaScannerService.TryParseDateOnlyOrRocFromText("94.09.20~95.02.03_家庭旅遊", out DateTime roc94) && roc94.Year == 2005 && roc94.Month == 9 && roc94.Day == 20,
+        $"民國 94.09.20 應解析為 2005-09-20，實際: {roc94}");
+    Assert(MediaScannerService.TryParseDateOnlyOrRocFromText("1992-11~1992-02-18 生活點滴-1", out DateTime w1992) && w1992.Year == 1992 && w1992.Month == 11,
+        $"西元 1992-11 應解析為 1992-11，實際: {w1992}");
+
+    string s13In = Path.Combine(verifyWorkRoot, "Stage13_DiscAudioRollingIn");
+    string s13Out = Path.Combine(verifyWorkRoot, "Stage13_DiscAudioRollingOut");
+    string s13Scratch = Path.Combine(verifyWorkRoot, "Stage13_BuildIsoSrc");
+    Directory.CreateDirectory(s13In);
+    Directory.CreateDirectory(s13Scratch);
+
+    // 產生真實 DVD MPEG-2 720x480 交錯掃描 (tff, SAR 8:9) + AC-3 立體聲 VOB 檔案
+    string dvdVobTemplate = Path.Combine(s13Scratch, "VTS_01_1.VOB");
+    var rVob = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "1.6", "-i", "testsrc2=s=720x480:r=60",
+        "-f", "lavfi", "-t", "1.6", "-i", "sine=frequency=440:sample_rate=48000",
+        "-vf", "interlace,setfield=tff,setsar=8/9",
+        "-c:v", "mpeg2video", "-b:v", "4000k", "-flags", "+ildct+ilme",
+        "-c:a", "ac3", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-f", "vob", dvdVobTemplate
+    ]);
+    Assert(rVob.ExitCode == 0, $"產生 DVD VOB 測試檔失敗: {rVob.StandardError}");
+
+    // 產生真實中文檔名照片與 MP3 語音檔供打包進 ISO-9660 + Joliet 光碟映像
+    string isoJpgTemplate = Path.Combine(s13Scratch, "家庭照片.jpg");
+    using (var isoImg = new MagickImage("xc:#3388BB", 1280, 720))
+    {
+        isoImg.Format = MagickFormat.Jpg;
+        isoImg.Write(isoJpgTemplate);
+    }
+
+    string isoMp3Template = Path.Combine(s13Scratch, "童年對話.mp3");
+    var rIsoMp3 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "1.4", "-i", "sine=frequency=660:sample_rate=44100",
+        "-c:a", "libmp3lame", "-b:a", "192k", isoMp3Template
+    ]);
+    Assert(rIsoMp3.ExitCode == 0, $"產生 ISO 內 MP3 失敗: {rIsoMp3.StandardError}");
+
+    // 組建真實二進位 ISO-9660 + Joliet (UTF-16BE 中文) 光碟映像（內含 VOB 主片 + 應忽略的選單 VIDEO_TS.VOB + 中文照片 + MP3 + 應忽略的 DATA1.HDR 與 OS.DAT）
+    string testIsoPath = Path.Combine(s13In, "1992-11_童年光碟備份.iso");
+    byte[] fakeInstallShieldHdr = [(byte)'I', (byte)'S', (byte)'c', (byte)'(', 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+    byte[] fakeNonVideoDat = Encoding.ASCII.GetBytes("NON_VIDEO_INSTALLSHIELD_DATA_PAYLOAD_1234567890");
+    byte[] fakeMenuVob = new byte[65536];
+    BuildSyntheticIso9660JolietImage(testIsoPath, [
+        ("VIDEO_TS/VIDEO_TS.VOB", fakeMenuVob),
+        ("VIDEO_TS/VTS_01_1.VOB", File.ReadAllBytes(dvdVobTemplate)),
+        ("DCIM/家庭照片.jpg", File.ReadAllBytes(isoJpgTemplate)),
+        ("錄音備忘/童年對話.mp3", File.ReadAllBytes(isoMp3Template)),
+        ("SETUP/DATA1.HDR", fakeInstallShieldHdr),
+        ("SETUP/OS.DAT", fakeNonVideoDat)
+    ]);
+
+    Assert(OpticalDiscImageReader.IsRecognizedOpticalDiscImage(testIsoPath), "自建 ISO-9660+Joliet 映像必須被正確辨識");
+    var isoEntries = OpticalDiscImageReader.EnumerateEntries(testIsoPath);
+    Assert(isoEntries.Count == 6 && isoEntries.Any(e => e.FileName == "家庭照片.jpg"),
+        $"ISO 應列舉 6 筆含中文檔名項目，實際 {isoEntries.Count}");
+
+    // 13b. 建立鬆散光碟資料夾 (民國 81.11 DVD VOB + 選單 VOB)、Konica 相片光碟資料夾 (含按鈕垃圾)、InstallShield 垃圾與 5 種通話錄音
+    string looseDvdDir = Path.Combine(s13In, "81.11_家庭生活錄影", "VIDEO_TS");
+    Directory.CreateDirectory(looseDvdDir);
+    File.Copy(dvdVobTemplate, Path.Combine(looseDvdDir, "VTS_01_1.VOB"), true);
+    File.WriteAllBytes(Path.Combine(looseDvdDir, "VIDEO_TS.VOB"), fakeMenuVob); // 必須自動略過選單 VOB
+
+    string konicaDir = Path.Combine(s13In, "94.05.01_相片光碟");
+    Directory.CreateDirectory(Path.Combine(konicaDir, "DCIM"));
+    Directory.CreateDirectory(Path.Combine(konicaDir, "BTN"));
+    Directory.CreateDirectory(Path.Combine(konicaDir, "SETUP"));
+    File.WriteAllText(Path.Combine(konicaDir, "AUTORUN.INF"), "[autorun]\nopen=KONICA.EXE\n");
+    File.Copy(isoJpgTemplate, Path.Combine(konicaDir, "DCIM", "IMG_0001.JPG"), true);
+    using (var btnBmp = new MagickImage("xc:#FF0000", 32, 32))
+    {
+        btnBmp.Format = MagickFormat.Bmp3;
+        btnBmp.Write(Path.Combine(konicaDir, "BTN", "OK.BMP")); // Konica 按鈕圖示必須自動略過
+    }
+    File.WriteAllBytes(Path.Combine(konicaDir, "SETUP", "DATA1.HDR"), fakeInstallShieldHdr); // 必須自動略過
+    File.WriteAllBytes(Path.Combine(konicaDir, "SETUP", "OS.DAT"), fakeNonVideoDat);          // 必須自動略過
+
+    string voiceDir = Path.Combine(s13In, "2024_通話錄音與語音");
+    Directory.CreateDirectory(voiceDir);
+
+    // 5 種真實手機通話錄音與語音格式：M4A / AMR-NB(8kHz單聲道) / WAV(16kHz單聲道) / OPUS / FLAC
+    var voiceCommands = new (string FileName, string[] ExtraArgs)[]
+    {
+        ("Call_20240512_183001.m4a", ["-f", "lavfi", "-t", "1.5", "-i", "sine=frequency=440:sample_rate=44100", "-c:a", "aac", "-b:a", "128k", "-ac", "1"]),
+        ("通話錄音_20240512_183100.amr", ["-f", "lavfi", "-t", "1.5", "-i", "sine=frequency=500:sample_rate=8000", "-c:a", "libopencore_amrnb", "-ar", "8000", "-ac", "1", "-b:a", "12.2k"]),
+        ("語音備忘_20240512_183200.wav", ["-f", "lavfi", "-t", "1.5", "-i", "sine=frequency=600:sample_rate=16000", "-c:a", "pcm_s16le", "-ar", "16000", "-ac", "1"]),
+        ("LINE語音_20240512_183300.opus", ["-f", "lavfi", "-t", "1.5", "-i", "sine=frequency=700:sample_rate=48000", "-c:a", "libopus", "-b:a", "64k", "-ac", "1"]),
+        ("高音質錄音_20240512_183400.flac", ["-f", "lavfi", "-t", "1.5", "-i", "sine=frequency=800:sample_rate=44100", "-c:a", "flac", "-ac", "2"])
+    };
+    int createdVoiceCount = 0;
+    foreach (var vc in voiceCommands)
+    {
+        string outVoice = Path.Combine(voiceDir, vc.FileName);
+        var vArgs = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
+        vArgs.AddRange(vc.ExtraArgs);
+        vArgs.Add(outVoice);
+        var vr = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, vArgs);
+        if (vr.ExitCode == 0 && File.Exists(outVoice))
+        {
+            createdVoiceCount++;
+        }
+        else if (vc.FileName.EndsWith(".amr", StringComparison.OrdinalIgnoreCase))
+        {
+            // 若 FFmpeg 僅有 amrnb 解碼器而無 libopencore_amrnb 編碼器，改用內建 mp2 / wma 測另一種錄音格式並維持 5 種
+            string altVoice = Path.Combine(voiceDir, "通話錄音_20240512_183100.wma");
+            var altRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-t", "1.5", "-i", "sine=frequency=500:sample_rate=22050",
+                "-c:a", "wmav2", "-b:a", "128k", "-ac", "1", altVoice
+            ]);
+            Assert(altRes.ExitCode == 0, $"產生替代錄音測試檔失敗: {altRes.StandardError}");
+            createdVoiceCount++;
+        }
+        else
+        {
+            Assert(false, $"產生錄音測試檔 {vc.FileName} 失敗: {vr.StandardError}");
+        }
+    }
+    Assert(createdVoiceCount == 5, "必須成功產生 5 種錄音格式測試檔");
+
+    // 驗證掃描器精準辨識 10 筆真實媒體（ISO 內 3 筆 + 鬆散 VOB 1 筆 + Konica DCIM 1 筆 + 5 種錄音），並 100% 排除全部垃圾檔！
+    var s13Scanner = new MediaScannerService();
+    var s13Scanned = await s13Scanner.ScanFolderAsync(s13In, 36000);
+    Assert(s13Scanned.Count == 10,
+        $"階段 13 預期掃描到 10 筆純淨媒體（已排除選單 VOB、Konica 按鈕、InstallShield HDR 與 OS.DAT），實際 {s13Scanned.Count}: {string.Join(", ", s13Scanned.Select(x => x.FileName))}");
+    Assert(s13Scanned.Count(x => x.IsInsideContainer) == 3, "應從 ISO 零複製解析出 3 筆媒體 (VOB + 中文JPG + MP3)");
+    Assert(s13Scanned.Count(x => x.Kind == MediaKind.Audio) == 6, "應偵測出 6 筆錄音檔 (ISO內MP3 + 5種通話/語音)");
+    Assert(s13Scanned[0].CaptureTime.Year == 1992 && s13Scanned[^1].CaptureTime.Year == 2024,
+        $"跨年代時間軸排序異常：首筆 {s13Scanned[0].CaptureTime:yyyy-MM-dd}，末筆 {s13Scanned[^1].CaptureTime:yyyy-MM-dd}");
+
+    // 13c. 全程啟動「分 Part 滾動合併與即時清理暫存」實測（設定單 Part 上限 5.0 秒強制切成 3+ Parts！）
+    var s13Logs = new List<string>();
+    var s13Queue = new JobQueueManager(hwService);
+    s13Queue.LogEmitted += msg => { lock (s13Logs) { s13Logs.Add(msg); } };
+    var s13Job = s13Queue.EnqueueNewJob(
+        s13In, s13Out, "4k60_10bit_mp4", "auto",
+        photoDurationSeconds: 1.5,
+        customMaxPartDurationSec: 5.0,
+        cleanCacheOnComplete: true);
+    s13Queue.StartOrResumeQueue();
+    await s13Queue.WaitForIdleAsync();
+
+    Assert(s13Job.Status == JobStatus.Completed && s13Job.CompletedItems == 10 && s13Job.FailedItems == 0,
+        $"階段 13 光碟/ISO/錄音/滾動合併任務失敗: {s13Job.LastError}");
+    Assert(s13Job.Parts.Count >= 3, $"設定 5 秒單 Part 應切出至少 3 個 Part，實際 {s13Job.Parts.Count}");
+    Assert(s13Logs.Any(l => l.Contains("[分卷即時釋放]")),
+        "多 Part 任務於 CleanCacheOnComplete=true 時必須實際觸發「分卷即時釋放」即時刪除已合併切片！");
+    Assert(s13Job.Items.All(i => i.SegmentCleanedAfterPartMerge),
+        "全部項目的滾動清理標記 SegmentCleanedAfterPartMerge 應皆為 true");
+
+    // 驗證每一個分 Part 皆通過 CPU 軟解 + D3D11VA 硬解 0 錯誤，且 YouTube 說明導航含錄音與正確總集數 Part X/N！
+    bool anyDescHasAudioTag = false;
+    foreach (PartResult part in s13Job.Parts)
+    {
+        Assert(part.TotalParts == s13Job.Parts.Count, $"Part {part.PartNumber} TotalParts 預期 {s13Job.Parts.Count}，實際 {part.TotalParts}");
+        Assert(part.YouTubeDescription.Contains($"Part {part.PartNumber}/{s13Job.Parts.Count}"),
+            $"Part {part.PartNumber} YouTube 說明標頭總集數未同步更新");
+        if (part.YouTubeDescription.Contains("段錄音"))
+            anyDescHasAudioTag = true;
+        await VerifyVideoStreamDualDecodeAsync(part.VideoOutputPath, 3840, 2160, "aac");
+    }
+    Assert(anyDescHasAudioTag, "YouTube 說明摘要必須正確顯示『段錄音』統計資訊");
+    Console.WriteLine($"  -> 光碟 VOB / ISO-9660+Joliet 零複製 / 6 筆通話錄音極速封裝 / 分 Part 滾動合併 ({s13Job.Parts.Count} Parts) 與即時暫存清理 100% 通過！");
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 12 階段全方位深度除錯、全格式相容、最高效能與客觀 PSNR 保真驗證 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 13 階段全方位深度除錯、光碟/ISO/錄音全支援、滾動清理與客觀 PSNR 保真驗證 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally
@@ -868,4 +1046,135 @@ static async Task VerifyVideoStreamDualDecodeAsync(
     var hwDec = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, hwArgs);
     Assert(hwDec.ExitCode == 0 && string.IsNullOrWhiteSpace(hwDec.StandardError),
         $"D3D11VA 硬體解碼發現錯誤: {hwDec.StandardError}");
+}
+
+static void BuildSyntheticIso9660JolietImage(string isoPath, IReadOnlyList<(string Path, byte[] Content)> files)
+{
+    // 建置標準 2048-byte 磁區 ISO-9660 + Joliet (UCS-2 BE 中文長檔名) 光碟映像檔供零複製實測
+    const int SectorSize = 2048;
+    var dirs = new Dictionary<string, List<(string Name, byte[]? Data, string? SubDirPath)>>(StringComparer.OrdinalIgnoreCase)
+    {
+        [""] = []
+    };
+
+    foreach (var (rawPath, content) in files)
+    {
+        string[] parts = rawPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string cur = "";
+        for (int i = 0; i < parts.Length - 1; i++)
+        {
+            string next = string.IsNullOrEmpty(cur) ? parts[i] : $"{cur}/{parts[i]}";
+            if (!dirs.ContainsKey(next))
+            {
+                dirs[next] = [];
+                dirs[cur].Add((parts[i], null, next));
+            }
+            cur = next;
+        }
+        dirs[cur].Add((parts[^1], content, null));
+    }
+
+    // 配置磁區：0..15 系統保留，16 PVD，17 SVD (Joliet)，18 Terminator，19+ 目錄與檔案資料
+    uint nextLba = 19;
+    var dirLbaMap = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+    foreach (string d in dirs.Keys)
+    {
+        dirLbaMap[d] = nextLba++;
+    }
+
+    var fileLbaMap = new Dictionary<string, (uint Lba, byte[] Data)>(StringComparer.OrdinalIgnoreCase);
+    foreach (var (rawPath, content) in files)
+    {
+        uint lba = nextLba;
+        uint sectors = (uint)Math.Max(1, (content.Length + SectorSize - 1) / SectorSize);
+        fileLbaMap[rawPath] = (lba, content);
+        nextLba += sectors;
+    }
+
+    using var fs = new FileStream(isoPath, FileMode.Create, FileAccess.Write, FileShare.None);
+    fs.SetLength((long)nextLba * SectorSize);
+
+    static void WriteBoth32(byte[] buf, int off, uint val)
+    {
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(off, 4), val);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(off + 4, 4), val);
+    }
+    static void WriteBoth16(byte[] buf, int off, ushort val)
+    {
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(off, 2), val);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(off + 2, 2), val);
+    }
+
+    static byte[] MakeDirRecord(byte[] nameBytes, uint lba, uint len, bool isDir)
+    {
+        int recLen = 33 + nameBytes.Length;
+        if ((recLen & 1) != 0) recLen++;
+        byte[] rec = new byte[recLen];
+        rec[0] = (byte)recLen;
+        WriteBoth32(rec, 2, lba);
+        WriteBoth32(rec, 10, len);
+        rec[18] = 92; rec[19] = 11; rec[20] = 1; rec[21] = 12; // 1992-11-01 12:00:00
+        rec[25] = isDir ? (byte)0x02 : (byte)0x00;
+        WriteBoth16(rec, 28, 1);
+        rec[32] = (byte)nameBytes.Length;
+        Buffer.BlockCopy(nameBytes, 0, rec, 33, nameBytes.Length);
+        return rec;
+    }
+
+    // 寫入每個目錄扇區（Joliet UTF-16BE）
+    foreach (var kv in dirs)
+    {
+        byte[] sec = new byte[SectorSize];
+        int pos = 0;
+        uint selfLba = dirLbaMap[kv.Key];
+        byte[] dotRec = MakeDirRecord([0x00], selfLba, SectorSize, true);
+        byte[] dotDotRec = MakeDirRecord([0x01], dirLbaMap[""], SectorSize, true);
+        Buffer.BlockCopy(dotRec, 0, sec, pos, dotRec.Length); pos += dotRec.Length;
+        Buffer.BlockCopy(dotDotRec, 0, sec, pos, dotDotRec.Length); pos += dotDotRec.Length;
+
+        foreach (var entry in kv.Value)
+        {
+            byte[] nameBytes = Encoding.BigEndianUnicode.GetBytes(entry.SubDirPath != null ? entry.Name : $"{entry.Name};1");
+            uint eLba = entry.SubDirPath != null
+                ? dirLbaMap[entry.SubDirPath]
+                : fileLbaMap[string.IsNullOrEmpty(kv.Key) ? entry.Name : $"{kv.Key}/{entry.Name}"].Lba;
+            uint eLen = entry.SubDirPath != null ? (uint)SectorSize : (uint)entry.Data!.Length;
+            byte[] rec = MakeDirRecord(nameBytes, eLba, eLen, entry.SubDirPath != null);
+            Buffer.BlockCopy(rec, 0, sec, pos, rec.Length);
+            pos += rec.Length;
+        }
+
+        fs.Position = (long)selfLba * SectorSize;
+        fs.Write(sec, 0, SectorSize);
+    }
+
+    // 寫入檔案內容磁區
+    foreach (var kv in fileLbaMap)
+    {
+        fs.Position = (long)kv.Value.Lba * SectorSize;
+        fs.Write(kv.Value.Data, 0, kv.Value.Data.Length);
+    }
+
+    // Sector 16: Primary Volume Descriptor (PVD)
+    byte[] pvd = new byte[SectorSize];
+    pvd[0] = 1; Encoding.ASCII.GetBytes("CD001").CopyTo(pvd, 1); pvd[6] = 1;
+    WriteBoth32(pvd, 80, nextLba);
+    WriteBoth16(pvd, 120, 1); WriteBoth16(pvd, 124, 1); WriteBoth16(pvd, 128, SectorSize);
+    byte[] rootRec = MakeDirRecord([0x00], dirLbaMap[""], SectorSize, true);
+    Buffer.BlockCopy(rootRec, 0, pvd, 156, rootRec.Length);
+    fs.Position = 16L * SectorSize; fs.Write(pvd, 0, SectorSize);
+
+    // Sector 17: Supplementary Volume Descriptor (Joliet UCS-2 Level 3: %/E)
+    byte[] svd = new byte[SectorSize];
+    svd[0] = 2; Encoding.ASCII.GetBytes("CD001").CopyTo(svd, 1); svd[6] = 1;
+    WriteBoth32(svd, 80, nextLba);
+    svd[88] = 0x25; svd[89] = 0x2F; svd[90] = 0x45;
+    WriteBoth16(svd, 120, 1); WriteBoth16(svd, 124, 1); WriteBoth16(svd, 128, SectorSize);
+    Buffer.BlockCopy(rootRec, 0, svd, 156, rootRec.Length);
+    fs.Position = 17L * SectorSize; fs.Write(svd, 0, SectorSize);
+
+    // Sector 18: Volume Descriptor Set Terminator
+    byte[] term = new byte[SectorSize];
+    term[0] = 255; Encoding.ASCII.GetBytes("CD001").CopyTo(term, 1); term[6] = 1;
+    fs.Position = 18L * SectorSize; fs.Write(term, 0, SectorSize);
 }
