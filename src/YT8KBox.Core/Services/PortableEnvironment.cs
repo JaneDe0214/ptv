@@ -21,6 +21,7 @@ public readonly record struct VolumeSpaceInfo(
 public static class PortableEnvironment
 {
     public static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    public static readonly Encoding Utf8WithBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
 
     private static readonly HashSet<string> WindowsReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -56,6 +57,7 @@ public static class PortableEnvironment
     public static string QueueStateBackupFilePath => Path.Combine(DataDirectory, "queue_state.json.bak");
     public static string AppSettingsFilePath => Path.Combine(DataDirectory, "app_settings.json");
     public static string HardwareCacheFilePath => Path.Combine(DataDirectory, "hardware_probe_cache.json");
+    public static string YouTubeAuthFilePath => Path.Combine(DataDirectory, "youtube_auth.dat");
 
     /// <summary>
     /// 解析高速暫存畫布工作目錄（用於即時刪除之 8K Raw YUV / BMP 暫存幀）：
@@ -423,10 +425,11 @@ public static class PortableEnvironment
     }
 
     /// <summary>
-    /// 原子化寫入文字檔（UTF-8 without BOM），使用短檔名暫存檔避免長檔名超過 NTFS 255 字元限制，並內建防毒鎖定重試機制；
+    /// 原子化寫入文字檔（預設 UTF-8 without BOM；CSV 供 Excel 直接開啟時可指定 includeUtf8Bom=true），
+    /// 使用短檔名暫存檔避免長檔名超過 NTFS 255 字元限制，並內建防毒鎖定重試機制；
     /// 當 flushToDisk=true 時強制呼叫 Flush(flushToDisk: true) 落盤，防止突然斷電時 NTFS 延遲寫入造成設定或佇列檔案歸零！
     /// </summary>
-    public static void AtomicWriteAllText(string targetPath, string content, bool flushToDisk = false, string? backupTargetPath = null)
+    public static void AtomicWriteAllText(string targetPath, string content, bool flushToDisk = false, string? backupTargetPath = null, bool includeUtf8Bom = false)
     {
         string extTarget = ToExtendedSyntaxPath(targetPath);
         string? dir = Path.GetDirectoryName(extTarget);
@@ -441,7 +444,9 @@ public static class PortableEnvironment
 
         try
         {
-            byte[] utf8Bytes = Utf8NoBom.GetBytes(content);
+            byte[] utf8Bytes = includeUtf8Bom
+                ? [.. Utf8WithBom.GetPreamble(), .. Utf8NoBom.GetBytes(content)]
+                : Utf8NoBom.GetBytes(content);
             using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536, FileOptions.None))
             {
                 fs.Write(utf8Bytes, 0, utf8Bytes.Length);

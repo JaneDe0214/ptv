@@ -180,9 +180,13 @@ try {
 - 內建 180+ 全格式解碼：已隨附封裝 libheif / LibRaw / FFmpeg，完整支援 iPhone HEIC/ProRAW、HEVC 10-bit、
   各廠相機 RAW、AVIF、JXL、動態 GIF/WebP/APNG、傳統光碟 .VOB/.DAT、光碟映像檔 .ISO/.IMG/.UDF 免掛載零複製直讀、
   以及 38+ 種手機通話錄音/語音備忘錄/無損音訊（MP3/M4A/WAV/AMR/OPUS/OGG/FLAC/AAC/WMA/CAF 等）極速典藏卡封裝。
-- 自動分 Part、滾動清理暫存與時間導航：嚴格依照 YouTube 十進位 256 GB (256,000,000,000 Bytes) 與 12 小時上限自動切分 Part，
-  支援「每合併完 1 個 Part 即時驗證並刪除該 Part 已用完的暫存片段」，大幅節省本機暫存磁碟空間；
-  並同步產出 5,000 字與 5,000 UTF-8 位元組雙重限制內的 YouTube 說明欄時間導航目錄（自動列出子資料夾、光碟章節與錄音紀錄）。
+- 自動分 Part、滾動清理暫存、SRT 字幕備註與完整清單：嚴格依照 YouTube 十進位 256 GB (256,000,000,000 Bytes) 與 12 小時上限自動切分 Part，
+  支援「每合併完 1 個 Part 即時驗證並刪除該 Part 已用完的暫存片段」；每卷同步自動產出 5,000 字內 YouTube 說明導航、
+  與影片同名的 .srt 字幕備註檔（VLC / PotPlayer / YouTube CC 字幕直接顯示每張照片、影片與錄音之檔名與拍攝時間）、
+  以及不受 5,000 字限制的完整時間軸清單 (.txt 與 Excel 專用 UTF-8 BOM .csv)。
+- 內建 YouTube Data API v3 極速斷點續傳引擎：支援 Google OAuth 2.0 PKCE 一次性授權（Windows DPAPI 加密保存免重複登入）、
+  64/128 MB HTTP/2 大區塊串流與多卷並行上傳吃滿光纖頻寬、斷線／重開機 308 精準斷點續傳，自動填寫標題、時間軸說明、
+  預設「私人 (Private)」隱私權，並可自動上傳同名 .srt 成為 YouTube CC 字幕備註軌！
 - 支援隨時暫停、多工作佇列、防系統睡眠保護、磁碟空間安全守護，以及關機後下次開機自動從斷點接續。
 "@
 

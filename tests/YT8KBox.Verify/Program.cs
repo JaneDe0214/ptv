@@ -1,4 +1,7 @@
 ﻿using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ImageMagick;
@@ -7,12 +10,13 @@ using YT8KBox.Core.Services;
 
 Console.OutputEncoding = PortableEnvironment.Utf8NoBom;
 Console.WriteLine("=======================================================================");
-Console.WriteLine("  YT8KBox 全方位 7 專家稽核修復與 9 階段魔鬼邊界真實硬體驗證套件");
+Console.WriteLine("  YT8KBox 全方位 14 階段魔鬼邊界、SRT／清單與 YouTube API 實機驗證套件");
 Console.WriteLine("=======================================================================");
 
 string sampleSaFolder = @"C:\Users\yidel\Pictures\SA";
 bool onlyStage12 = args.Contains("--stage12", StringComparer.OrdinalIgnoreCase);
 bool onlyStage13 = args.Contains("--stage13", StringComparer.OrdinalIgnoreCase);
+bool onlyStage14 = args.Contains("--stage14", StringComparer.OrdinalIgnoreCase);
 string verifyWorkRoot = Path.Combine(Path.GetTempPath(), $"YT8KBox_DeepAudit_{DateTime.Now:yyyyMMdd_HHmmss}");
 Directory.CreateDirectory(verifyWorkRoot);
 
@@ -43,7 +47,7 @@ try
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
     Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
-    if (!onlyStage12 && !onlyStage13)
+    if (!onlyStage12 && !onlyStage13 && !onlyStage14)
     {
     bool hasRealSaFolder = Directory.Exists(sampleSaFolder) &&
                            Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).Length > 0 &&
@@ -609,11 +613,11 @@ try
     }
 
     // =========================================================================
-    // [階段 12/13] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
+    // [階段 12/14] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
     // =========================================================================
-    if (!onlyStage13)
+    if (!onlyStage13 && !onlyStage14)
     {
-    Console.WriteLine("\n[階段 12/13] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
+    Console.WriteLine("\n[階段 12/14] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
     if (bestEnc.Vendor == GpuVendor.Intel)
     {
         Assert(bestEnc.SupportsEnhancedQuality, "Intel UHD 770 / 現代 QSV 必須成功探測並啟用進階最高保真模式 (SupportsEnhancedQuality=true)");
@@ -798,10 +802,12 @@ try
     Assert(psnrAvg >= 43.0, $"8K 10-bit 客觀保真度 PSNR ({psnrAvg:F2} dB) 低於最高保真門檻 43.0 dB！");
     }
 
+    if (!onlyStage14)
+    {
     // =========================================================================
-    // [階段 13/13] 光碟 .VOB / .ISO 零複製直讀、各式通話錄音/語音檔極速典藏卡片、垃圾檔防誤抓、民國年排序與「分 Part 滾動合併即時釋放暫存」實測
+    // [階段 13/14] 光碟 .VOB / .ISO 零複製直讀、各式通話錄音/語音檔極速典藏卡片、垃圾檔防誤抓、民國年排序與「分 Part 滾動合併即時釋放暫存」實測
     // =========================================================================
-    Console.WriteLine("\n[階段 13/13] 實測光碟 .VOB / ISO-9660+Joliet 零複製讀取、5 種通話錄音極速封裝、垃圾檔過濾與分 Part 滾動合併即時釋放暫存...");
+    Console.WriteLine("\n[階段 13/14] 實測光碟 .VOB / ISO-9660+Joliet 零複製讀取、5 種通話錄音極速封裝、垃圾檔過濾與分 Part 滾動合併即時釋放暫存...");
 
     // 13a. 台灣民國年與光碟日期推算驗證
     Assert(MediaScannerService.TryParseDateOnlyOrRocFromText("81.11~82.02.18_家庭生活影片_1", out DateTime roc81) && roc81.Year == 1992 && roc81.Month == 11,
@@ -958,22 +964,46 @@ try
     Assert(s13Job.Items.All(i => i.SegmentCleanedAfterPartMerge),
         "全部項目的滾動清理標記 SegmentCleanedAfterPartMerge 應皆為 true");
 
-    // 驗證每一個分 Part 皆通過 CPU 軟解 + D3D11VA 硬解 0 錯誤，且 YouTube 說明導航含錄音與正確總集數 Part X/N！
+    // 驗證每一個分 Part 皆通過 CPU 軟解 + D3D11VA 硬解 0 錯誤，YouTube 說明導航含錄音與正確總集數 Part X/N，且同步產出 .srt / 完整清單 TXT & CSV！
     bool anyDescHasAudioTag = false;
     foreach (PartResult part in s13Job.Parts)
     {
         Assert(part.TotalParts == s13Job.Parts.Count, $"Part {part.PartNumber} TotalParts 預期 {s13Job.Parts.Count}，實際 {part.TotalParts}");
         Assert(part.YouTubeDescription.Contains($"Part {part.PartNumber}/{s13Job.Parts.Count}"),
             $"Part {part.PartNumber} YouTube 說明標頭總集數未同步更新");
+        Assert(File.Exists(part.SrtSubtitlePath), $"Part {part.PartNumber} 缺少同名 .srt 字幕檔: {part.SrtSubtitlePath}");
+        Assert(Path.GetFileNameWithoutExtension(part.SrtSubtitlePath).Equals(Path.GetFileNameWithoutExtension(part.VideoOutputPath), StringComparison.OrdinalIgnoreCase),
+            $"Part {part.PartNumber} .srt 必須與主影片完全同名以支援播放器自動掛載！");
+        Assert(File.Exists(part.FullTimelineTxtPath), $"Part {part.PartNumber} 缺少完整時間軸 TXT 清單");
+        Assert(File.Exists(part.FullTimelineCsvPath), $"Part {part.PartNumber} 缺少完整時間軸 CSV 清單");
+        byte[] csvHead = File.ReadAllBytes(part.FullTimelineCsvPath);
+        Assert(csvHead.Length >= 3 && csvHead[0] == 0xEF && csvHead[1] == 0xBB && csvHead[2] == 0xBF,
+            "完整時間軸 CSV 必須含 UTF-8 BOM 以防 Windows Excel 開啟中文亂碼");
+        byte[] srtBytes = File.ReadAllBytes(part.SrtSubtitlePath);
+        Assert(!(srtBytes.Length >= 3 && srtBytes[0] == 0xEF && srtBytes[1] == 0xBB && srtBytes[2] == 0xBF),
+            ".srt 字幕檔必須為 UTF-8 無 BOM 以符合 YouTube captions.insert 規範");
+        var srtParse = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-hide_banner", "-loglevel", "error", "-i", PortableEnvironment.ToFfmpegFileUrl(part.SrtSubtitlePath), "-f", "webvtt", "-"
+        ]);
+        Assert(srtParse.ExitCode == 0 && string.IsNullOrWhiteSpace(srtParse.StandardError) && srtParse.StandardOutput.Contains("WEBVTT"),
+            $"FFmpeg 解析 Part {part.PartNumber} .srt 字幕失敗: {srtParse.StandardError}");
+
         if (part.YouTubeDescription.Contains("段錄音"))
             anyDescHasAudioTag = true;
         await VerifyVideoStreamDualDecodeAsync(part.VideoOutputPath, 3840, 2160, "aac");
     }
     Assert(anyDescHasAudioTag, "YouTube 說明摘要必須正確顯示『段錄音』統計資訊");
-    Console.WriteLine($"  -> 光碟 VOB / ISO-9660+Joliet 零複製 / 6 筆通話錄音極速封裝 / 分 Part 滾動合併 ({s13Job.Parts.Count} Parts) 與即時暫存清理 100% 通過！");
+    Console.WriteLine($"  -> 光碟 VOB / ISO-9660+Joliet 零複製 / 6 筆通話錄音極速封裝 / 分 Part 滾動合併 ({s13Job.Parts.Count} Parts) + SRT/TXT/CSV 與即時暫存清理 100% 通過！");
+    }
+
+    // =========================================================================
+    // [階段 14/14] 250 筆巨量零遺漏 SRT／TXT／CSV 驗證 + 真實本機 HTTP YouTube Data API v3 極速斷點續傳（OAuth PKCE / DPAPI / 401 權杖續期 / 503 斷線 308 續傳 / multipart SRT 字幕 / SHA-256 位元一致）
+    // =========================================================================
+    Console.WriteLine("\n[階段 14/14] 實測 250 筆零遺漏 SRT／完整時間軸清單與真實本機 HTTP YouTube Data API v3 極速斷點續傳協定...");
+    await RunStage14SrtAndYouTubeApiProtocolTestAsync(verifyWorkRoot);
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 13 階段全方位深度除錯、光碟/ISO/錄音全支援、滾動清理與客觀 PSNR 保真驗證 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 14 階段全方位深度除錯、光碟/ISO/錄音、SRT/完整清單、YouTube API 極速續傳與客觀 PSNR 保真驗證 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally
@@ -1177,4 +1207,567 @@ static void BuildSyntheticIso9660JolietImage(string isoPath, IReadOnlyList<(stri
     byte[] term = new byte[SectorSize];
     term[0] = 255; Encoding.ASCII.GetBytes("CD001").CopyTo(term, 1); term[6] = 1;
     fs.Position = 18L * SectorSize; fs.Write(term, 0, SectorSize);
+}
+
+static async Task RunStage14SrtAndYouTubeApiProtocolTestAsync(string workRoot)
+{
+    string s14Dir = Path.Combine(workRoot, "Stage14_YouTubeAndSrt");
+    Directory.CreateDirectory(s14Dir);
+
+    // -------------------------------------------------------------------------
+    // 14A：250 筆媒體（含特殊符號 --> / <tag> / 逗號 / 引號 / ISO 路徑）零遺漏 SRT / TXT / CSV 驗證
+    // -------------------------------------------------------------------------
+    var splitter = new PartSplitterAndChapterService();
+    var items250 = new List<MediaItem>(250);
+    DateTime baseDt = new(2024, 5, 1, 9, 0, 0);
+    for (int i = 0; i < 250; i++)
+    {
+        MediaKind k = (i % 3) switch { 0 => MediaKind.Photo, 1 => MediaKind.Video, _ => MediaKind.Audio };
+        string fn = i == 0
+            ? "邊界-->符號,<測試>\"引號\".jpg"
+            : (k == MediaKind.Audio ? $"通話錄音_{i:D3}.m4a" : (k == MediaKind.Video ? $"家庭影片_{i:D3}.VOB" : $"IMG_{i:D4}.HEIC"));
+        items250.Add(new MediaItem
+        {
+            Index = i,
+            FullPath = Path.Combine(s14Dir, fn),
+            RelativePath = i % 5 == 0 ? $"1992-11_光碟.iso::VIDEO_TS/{fn}" : $"東京旅遊,Day{(i % 4) + 1}\\{fn}",
+            FileName = fn,
+            FirstLevelSubfolder = $"東京旅遊,Day{(i % 4) + 1}",
+            Kind = k,
+            CaptureTime = baseDt.AddSeconds(i * 15),
+            TimeSource = "EXIF",
+            SourceWidth = k == MediaKind.Audio ? 0 : 4032,
+            SourceHeight = k == MediaKind.Audio ? 0 : 3024,
+            SourceVideoCodec = k == MediaKind.Video ? "mpeg2video" : "",
+            AudioCodec = k == MediaKind.Audio ? "aac" : "",
+            AudioSampleRate = k == MediaKind.Audio ? 48000 : 0,
+            SourceFileSizeBytes = 3_500_000 + i * 1024L,
+            EncodedDurationSeconds = 4.0,
+            EncodedSizeBytes = 25_000_000L,
+            Status = SegmentStatus.Completed
+        });
+    }
+
+    string ytDesc250 = splitter.GenerateYouTubeDescription("巨量測試箱", "巨量測試箱", 1, 2, items250, true, 1000.0);
+    Assert(ytDesc250.Length <= 5000 && Encoding.UTF8.GetByteCount(ytDesc250) <= 5000,
+        "YouTube 說明欄必須嚴格 <= 5000 字元且 <= 5000 UTF-8 Bytes");
+
+    string srt250 = splitter.GenerateSrtSubtitle(items250, 1000.0);
+    string txt250 = splitter.GenerateFullTimelineTxt("巨量測試箱", 1, 2, items250, 5_000_000_000L, 1000.0, "巨量測試箱_Part01.srt");
+    string csv250 = splitter.GenerateFullTimelineCsv(1, items250, 1000.0);
+
+    Assert(srt250.Contains("[1/250]") && srt250.Contains("[250/250]"), "SRT 必須零遺漏收錄全部 250 筆項目");
+    Assert(!srt250.Contains("<測試>") && srt250.Contains("＜測試＞"), "SRT 內文尖括號必須安全轉全形避免被播放器當 HTML 標籤吞噬");
+    Assert(!srt250.Contains("邊界-->符號") && srt250.Contains("邊界→符號"), "SRT 內文不可殘留原始 --> 箭頭避免破壞字幕時間軸解析");
+    Assert(txt250.Contains("#0001 |") && txt250.Contains("#0250 |"), "完整時間軸 TXT 必須零遺漏列出全部 250 筆");
+    string[] csvLines = csv250.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    Assert(csvLines.Length == 251, $"完整時間軸 CSV 預期 1 標題 + 250 資料列 = 251 列，實際 {csvLines.Length}");
+    Assert(csvLines[1].Contains("\"邊界-->符號,<測試>\"\"引號\"\".jpg\""), "CSV 必須依 RFC 4180 正確跳脫逗號與雙引號");
+
+    string srt250Path = Path.Combine(s14Dir, "test_250_items.srt");
+    PortableEnvironment.AtomicWriteAllText(srt250Path, srt250);
+    var ffSrt = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-hide_banner", "-loglevel", "error", "-i", PortableEnvironment.ToFfmpegFileUrl(srt250Path), "-f", "webvtt", "-"
+    ]);
+    Assert(ffSrt.ExitCode == 0 && string.IsNullOrWhiteSpace(ffSrt.StandardError) && ffSrt.StandardOutput.Contains("WEBVTT"),
+        $"FFmpeg 驗證 250 筆邊界字元 SRT 失敗: {ffSrt.StandardError}");
+    Console.WriteLine("  -> 250 筆零遺漏 SRT（特殊符號跳脫 + FFmpeg SubRip 0 錯誤）、完整 TXT 與 RFC4180 CSV 驗證通過！");
+
+    // -------------------------------------------------------------------------
+    // 14B：真實本機 HTTP/1.1 YouTube Data API v3 協定伺服器測試
+    //      驗證：DPAPI 加密 -> OAuth PKCE S256 授權 -> 2.6MB 分塊上傳 -> 401 權杖自動續期
+    //           -> 503 斷線 308 斷點恢復 -> multipart SRT (自動去 BOM) 上傳 -> SHA-256 位元級完全一致！
+    // -------------------------------------------------------------------------
+    byte[] payloadBytes = new byte[2 * 1024 * 1024 + 612_345]; // 2.6 MB（刻意非 256KB 整數倍以測尾塊！）
+    RandomNumberGenerator.Fill(payloadBytes);
+    string expectedSha256 = Convert.ToHexString(SHA256.HashData(payloadBytes));
+    string fakeVideoPath = Path.Combine(s14Dir, "家庭珍藏_8K箱_Part01.mp4");
+    await File.WriteAllBytesAsync(fakeVideoPath, payloadBytes);
+
+    // 刻意產生帶 UTF-8 BOM 的 SRT 檔以驗證 UploadSrtCaptionTrackAsync 會自動剝除 BOM 防止 YouTube 拒收
+    string bomSrtPath = Path.Combine(s14Dir, "家庭珍藏_8K箱_Part01.srt");
+    PortableEnvironment.AtomicWriteAllText(bomSrtPath, srt250, includeUtf8Bom: true);
+
+    using var server = new LocalYouTubeProtocolTestServer(expectedPayloadSize: payloadBytes.Length);
+    server.Start();
+
+    string authDatPath = Path.Combine(s14Dir, "isolated_youtube_auth.dat");
+    string clientSecretJsonPath = Path.Combine(s14Dir, "client_secret_test.json");
+    PortableEnvironment.AtomicWriteAllText(clientSecretJsonPath, """
+    {
+      "installed": {
+        "client_id": "test-client-123456.apps.googleusercontent.com",
+        "client_secret": "SUPER_SECRET_SHOULD_BE_DPAPI_ENCRYPTED"
+      }
+    }
+    """);
+
+    var endpoints = new YouTubeApiEndpoints(
+        AuthorizeEndpoint: $"{server.BaseUrl}/o/oauth2/v2/auth",
+        TokenEndpoint: $"{server.BaseUrl}/token",
+        DataApiBaseUrl: $"{server.BaseUrl}/youtube/v3",
+        UploadApiBaseUrl: $"{server.BaseUrl}/upload/youtube/v3");
+
+    using (var ytSvc = new YouTubeUploadService(authDatPath, endpoints))
+    {
+        var (impOk, impMsg) = ytSvc.ImportClientSecretJson(clientSecretJsonPath);
+        Assert(impOk, $"匯入 client_secret.json 失敗: {impMsg}");
+        Assert(ytSvc.HasClientCredentials, "匯入後 HasClientCredentials 應為 true");
+
+        byte[] encFileBytes = await File.ReadAllBytesAsync(authDatPath);
+        string rawAscii = Encoding.ASCII.GetString(encFileBytes);
+        Assert(!rawAscii.Contains("SUPER_SECRET_SHOULD_BE_DPAPI_ENCRYPTED", StringComparison.Ordinal),
+            "youtube_auth.dat 必須經 Windows DPAPI 加密，絕不可含明文 client_secret！");
+
+        // 模擬桌面瀏覽器完成 OAuth 2.0 PKCE + CSRF state 回呼
+        using var authCts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var (authOk, authMsg) = await ytSvc.AuthenticateInteractiveAsync(
+            openBrowserAction: authUrl =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(120);
+                        var q = System.Web.HttpUtility.ParseQueryString(new Uri(authUrl).Query);
+                        string redir = q["redirect_uri"]!;
+                        string state = q["state"]!;
+                        string challenge = q["code_challenge"]!;
+                        Assert(q["code_challenge_method"] == "S256", "OAuth 必須啟用 PKCE S256");
+                        server.ExpectedPkceChallenge = challenge;
+
+                        using var browserHttp = new HttpClient();
+                        string callbackUrl = $"{redir}?code=mock_auth_code_888&state={Uri.EscapeDataString(state)}";
+                        var cbRes = await browserHttp.GetAsync(callbackUrl);
+                        Assert(cbRes.IsSuccessStatusCode, $"OAuth Loopback 回呼回應異常: {cbRes.StatusCode}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"  [Stage14 Browser Sim Error] {ex.Message}");
+                        authCts.Cancel();
+                    }
+                });
+            },
+            ct: authCts.Token);
+        Assert(authOk, $"OAuth 2.0 PKCE 授權失敗: {authMsg}");
+        Assert(ytSvc.IsAuthenticated && ytSvc.ConnectedChannelTitle == "YT8KBox 實測頻道",
+            $"認證後頻道名稱預期 YT8KBox 實測頻道，實際 '{ytSvc.ConnectedChannelTitle}'");
+    }
+
+    // 重新建立全新的 YouTubeUploadService 實例，驗證 Windows DPAPI 跨重啟解密還原 100% 正常
+    using var ytSvc2 = new YouTubeUploadService(authDatPath, endpoints);
+    Assert(ytSvc2.IsAuthenticated && ytSvc2.ConnectedChannelTitle == "YT8KBox 實測頻道",
+        "重新啟動後 DPAPI 解密還原 YouTube 認證狀態失敗！");
+
+    var testJob = new BoxJob { JobId = "yt14test", Title = "家庭珍藏" };
+    var testPart = new PartResult
+    {
+        PartNumber = 1,
+        TotalParts = 1,
+        VideoOutputPath = fakeVideoPath,
+        SrtSubtitlePath = bomSrtPath,
+        FileSizeBytes = payloadBytes.Length,
+        YouTubeDescription = ytDesc250
+    };
+
+    var outcome = await ytSvc2.UploadPartAsync(
+        job: testJob,
+        part: testPart,
+        privacyStatus: "private",
+        chunkSizeMb: 1, // 1 MB 分塊 (4 × 256KB) 迫使 2.6MB 檔案拆成 3 塊以完整驗證 401/503/308/尾塊
+        uploadSrtCaption: true,
+        onSessionStateUpdated: (sess, bytes) =>
+        {
+            testPart.YouTubeUploadSessionUri = sess;
+            testPart.YouTubeUploadedBytes = bytes;
+        });
+
+    Assert(outcome.VideoId == "YT8K_REAL_TEST_ID" && outcome.VideoUrl == "https://youtu.be/YT8K_REAL_TEST_ID",
+        $"回傳影片 ID 不符: {outcome.VideoId}");
+    Assert(outcome.CaptionUploaded, $"SRT 字幕自動上傳失敗: {outcome.CaptionWarning}");
+    Assert(server.RefreshTokenCalls >= 1, "必須實際觸發並通過 mid-upload 401 Refresh Token 自動換發");
+    Assert(server.ResumeProbeCalls >= 1, "必須實際觸發並通過 mid-upload 503 -> 308 伺服器斷點偏移探測");
+    Assert(server.ReceivedPrivacyStatus == "private", $"隱私設定預期 private，實際 {server.ReceivedPrivacyStatus}");
+    Assert(server.CaptionReceived && !server.CaptionHadBom, "SRT 字幕上傳必須自動剝除 UTF-8 BOM 以防 YouTube 拒收");
+    Assert(server.CaptionLanguage == "zh-Hant", $"字幕語言預期 zh-Hant，實際 {server.CaptionLanguage}");
+
+    string receivedSha256 = Convert.ToHexString(SHA256.HashData(server.ReceivedVideoBytes));
+    Assert(string.Equals(receivedSha256, expectedSha256, StringComparison.OrdinalIgnoreCase),
+        $"分塊續傳重組後 SHA-256 不符！預期 {expectedSha256}，實際 {receivedSha256}");
+
+    // 14C：驗證手動暫停／跨重啟 308 斷點續傳（第 1 塊後取消，再開新實例續傳不得重傳第 1 塊！）
+    server.ResetForCancelResumeTest(payloadBytes.Length);
+    var partResume = new PartResult
+    {
+        PartNumber = 2,
+        TotalParts = 2,
+        VideoOutputPath = fakeVideoPath,
+        SrtSubtitlePath = bomSrtPath,
+        FileSizeBytes = payloadBytes.Length,
+        YouTubeDescription = ytDesc250
+    };
+    using var cancelCts = new CancellationTokenSource();
+    bool caughtCancel = false;
+    try
+    {
+        await ytSvc2.UploadPartAsync(
+            testJob, partResume, "private", chunkSizeMb: 1, uploadSrtCaption: false,
+            onSessionStateUpdated: (sess, bytes) =>
+            {
+                partResume.YouTubeUploadSessionUri = sess;
+                partResume.YouTubeUploadedBytes = bytes;
+                if (bytes >= 1024 * 1024)
+                    cancelCts.Cancel();
+            },
+            ct: cancelCts.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        caughtCancel = true;
+    }
+    Assert(caughtCancel && !string.IsNullOrEmpty(partResume.YouTubeUploadSessionUri) && partResume.YouTubeUploadedBytes == 1024 * 1024,
+        $"暫停取消後必須保存續傳 Session 與已傳 1MB 斷點（實際 {partResume.YouTubeUploadedBytes}）");
+
+    int chunksBeforeResume = server.PutDataChunkCount;
+    var resumedOutcome = await ytSvc2.UploadPartAsync(
+        testJob, partResume, "private", chunkSizeMb: 1, uploadSrtCaption: false,
+        onSessionStateUpdated: (sess, bytes) =>
+        {
+            partResume.YouTubeUploadSessionUri = sess;
+            partResume.YouTubeUploadedBytes = bytes;
+        });
+    Assert(resumedOutcome.VideoId == "YT8K_REAL_TEST_ID", "跨斷點續傳必須順利完成並取得影片 ID");
+    Assert(server.PutDataChunkCount - chunksBeforeResume == 2,
+        $"2.6MB 檔案已傳 1MB 後續傳應僅再傳 2 塊（不可重傳第 1 塊），實際補傳 {server.PutDataChunkCount - chunksBeforeResume} 塊");
+    string resumedSha256 = Convert.ToHexString(SHA256.HashData(server.ReceivedVideoBytes));
+    Assert(resumedSha256 == expectedSha256, "跨暫停 308 斷點續傳後檔案 SHA-256 必須 100% 位元一致！");
+
+    Console.WriteLine($"  -> YouTube Data API v3 實機 HTTP 協定測試 100% 通過（DPAPI 加密 + PKCE S256 + 401 自動續期 + 503/308 斷點恢復 + 跨暫停續傳 + 無 BOM SRT CC 字幕 + SHA-256 位元一致）！");
+}
+
+sealed class LocalYouTubeProtocolTestServer : IDisposable
+{
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _loopTask;
+    private byte[] _videoBuf;
+    private long _receivedEnd;
+    private bool _injected401;
+    private bool _injected503;
+    private bool _injectFaults = true;
+    private string _activeAccessToken = "access_token_v1";
+
+    public string BaseUrl { get; private set; } = string.Empty;
+    public string ExpectedPkceChallenge { get; set; } = string.Empty;
+    public int RefreshTokenCalls { get; private set; }
+    public int ResumeProbeCalls { get; private set; }
+    public int PutDataChunkCount { get; private set; }
+    public string ReceivedPrivacyStatus { get; private set; } = string.Empty;
+    public bool CaptionReceived { get; private set; }
+    public bool CaptionHadBom { get; private set; }
+    public string CaptionLanguage { get; private set; } = string.Empty;
+    public byte[] ReceivedVideoBytes => _videoBuf;
+
+    public LocalYouTubeProtocolTestServer(int expectedPayloadSize)
+    {
+        _videoBuf = new byte[expectedPayloadSize];
+    }
+
+    public void ResetForCancelResumeTest(int expectedPayloadSize)
+    {
+        _videoBuf = new byte[expectedPayloadSize];
+        _receivedEnd = 0;
+        _injectFaults = false;
+        PutDataChunkCount = 0;
+    }
+
+    public void Start()
+    {
+        _listener.Start();
+        int port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        BaseUrl = $"http://127.0.0.1:{port}";
+        _loopTask = Task.Run(AcceptLoopAsync);
+    }
+
+    private async Task AcceptLoopAsync()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            TcpClient client;
+            try { client = await _listener.AcceptTcpClientAsync(_cts.Token); }
+            catch { break; }
+            _ = Task.Run(() => HandleClientAsync(client));
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client)
+    {
+        using (client)
+        using (NetworkStream ns = client.GetStream())
+        {
+            try
+            {
+                while (!_cts.IsCancellationRequested)
+                {
+                    var req = await ReadHttpRequestAsync(ns, _cts.Token);
+                    if (req == null)
+                        break;
+
+                    string method = req.Value.Method;
+                    string path = req.Value.Path;
+                    var headers = req.Value.Headers;
+                    byte[] body = req.Value.Body;
+
+                    if (method == "POST" && path == "/token")
+                    {
+                        string form = Encoding.UTF8.GetString(body);
+                        var q = System.Web.HttpUtility.ParseQueryString(form);
+                        if (q["grant_type"] == "authorization_code")
+                        {
+                            string verifier = q["code_verifier"] ?? "";
+                            string calc = Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                            if (!string.IsNullOrEmpty(ExpectedPkceChallenge) && calc != ExpectedPkceChallenge)
+                            {
+                                await SendResponseAsync(ns, 400, "Bad Request", "{\"error\":\"invalid_grant\",\"error_description\":\"PKCE mismatch\"}");
+                                continue;
+                            }
+                            _activeAccessToken = "access_token_v1";
+                            await SendResponseAsync(ns, 200, "OK", "{\"access_token\":\"access_token_v1\",\"refresh_token\":\"refresh_token_v1\",\"expires_in\":3600,\"token_type\":\"Bearer\"}");
+                        }
+                        else if (q["grant_type"] == "refresh_token")
+                        {
+                            RefreshTokenCalls++;
+                            _activeAccessToken = $"access_token_v{RefreshTokenCalls + 1}";
+                            await SendResponseAsync(ns, 200, "OK", $"{{\"access_token\":\"{_activeAccessToken}\",\"expires_in\":3600,\"token_type\":\"Bearer\"}}");
+                        }
+                        else
+                        {
+                            await SendResponseAsync(ns, 400, "Bad Request", "{\"error\":\"unsupported_grant_type\"}");
+                        }
+                    }
+                    else if (method == "GET" && path.StartsWith("/youtube/v3/channels", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await SendResponseAsync(ns, 200, "OK", "{\"items\":[{\"id\":\"UC_TEST_8K\",\"snippet\":{\"title\":\"YT8KBox 實測頻道\"}}]}");
+                    }
+                    else if (method == "POST" && path.StartsWith("/upload/youtube/v3/videos", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using var doc = JsonDocument.Parse(body);
+                        ReceivedPrivacyStatus = doc.RootElement.GetProperty("status").GetProperty("privacyStatus").GetString() ?? "";
+                        _receivedEnd = 0;
+                        await SendResponseAsync(ns, 200, "OK", "", new Dictionary<string, string>
+                        {
+                            ["Location"] = $"{BaseUrl}/resumable/session_1"
+                        });
+                    }
+                    else if (method == "PUT" && path.StartsWith("/resumable/session_1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        headers.TryGetValue("content-range", out string? cr);
+                        headers.TryGetValue("authorization", out string? auth);
+
+                        if (cr != null && cr.StartsWith("bytes */", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ResumeProbeCalls++;
+                            var extra = _receivedEnd > 0
+                                ? new Dictionary<string, string> { ["Range"] = $"bytes=0-{_receivedEnd - 1}" }
+                                : null;
+                            await SendResponseAsync(ns, 308, "Resume Incomplete", "", extra);
+                            continue;
+                        }
+
+                        // 解析 bytes start-end/total
+                        var m = System.Text.RegularExpressions.Regex.Match(cr ?? "", @"bytes\s+(\d+)-(\d+)/(\d+)");
+                        if (!m.Success)
+                        {
+                            await SendResponseAsync(ns, 400, "Bad Request", "{\"error\":\"invalid Content-Range\"}");
+                            continue;
+                        }
+                        long start = long.Parse(m.Groups[1].Value);
+                        long end = long.Parse(m.Groups[2].Value);
+                        long total = long.Parse(m.Groups[3].Value);
+
+                        if (_injectFaults && start > 0 && !_injected401)
+                        {
+                            _injected401 = true;
+                            await SendResponseAsync(ns, 401, "Unauthorized", "{\"error\":{\"message\":\"Token expired\"}}");
+                            continue;
+                        }
+                        if (_injectFaults && start > 0 && !_injected503)
+                        {
+                            if (auth != $"Bearer {_activeAccessToken}")
+                            {
+                                await SendResponseAsync(ns, 401, "Unauthorized", "{\"error\":{\"message\":\"Stale token\"}}");
+                                continue;
+                            }
+                            _injected503 = true;
+                            await SendResponseAsync(ns, 503, "Service Unavailable", "{\"error\":{\"message\":\"Backend transient error\"}}");
+                            continue;
+                        }
+
+                        PutDataChunkCount++;
+                        Buffer.BlockCopy(body, 0, _videoBuf, (int)start, body.Length);
+                        _receivedEnd = Math.Max(_receivedEnd, end + 1);
+
+                        if (_receivedEnd >= total)
+                        {
+                            await SendResponseAsync(ns, 200, "OK", "{\"id\":\"YT8K_REAL_TEST_ID\"}");
+                        }
+                        else
+                        {
+                            await SendResponseAsync(ns, 308, "Resume Incomplete", "", new Dictionary<string, string>
+                            {
+                                ["Range"] = $"bytes=0-{_receivedEnd - 1}"
+                            });
+                        }
+                    }
+                    else if (method == "POST" && path.StartsWith("/upload/youtube/v3/captions", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string raw = Encoding.UTF8.GetString(body);
+                        CaptionReceived = raw.Contains("YT8K_REAL_TEST_ID") && raw.Contains("00:00:00,000 -->");
+                        CaptionLanguage = raw.Contains("\"zh-Hant\"") ? "zh-Hant" : "";
+                        // 檢查 multipart 第二段內容開頭是否無 UTF-8 BOM (EF BB BF)
+                        byte[] bomSeq = [0x0D, 0x0A, 0x0D, 0x0A, 0xEF, 0xBB, 0xBF];
+                        CaptionHadBom = IndexOfBytes(body, bomSeq) >= 0;
+                        await SendResponseAsync(ns, 200, "OK", "{\"id\":\"CAP_TEST_01\"}");
+                    }
+                    else
+                    {
+                        await SendResponseAsync(ns, 404, "Not Found", "{\"error\":\"not found\"}");
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static int IndexOfBytes(byte[] haystack, byte[] needle)
+    {
+        for (int i = 0; i <= haystack.Length - needle.Length; i++)
+        {
+            bool match = true;
+            for (int j = 0; j < needle.Length; j++)
+            {
+                if (haystack[i + j] != needle[j]) { match = false; break; }
+            }
+            if (match) return i;
+        }
+        return -1;
+    }
+
+    private static async Task<(string Method, string Path, Dictionary<string, string> Headers, byte[] Body)?> ReadHttpRequestAsync(NetworkStream ns, CancellationToken ct)
+    {
+        using var headerMs = new MemoryStream();
+        byte[] one = new byte[1];
+        int matchLen = 0;
+        byte[] crlfcrlf = "\r\n\r\n"u8.ToArray();
+        while (matchLen < 4)
+        {
+            int r = await ns.ReadAsync(one.AsMemory(0, 1), ct);
+            if (r == 0) return null;
+            headerMs.WriteByte(one[0]);
+            if (one[0] == crlfcrlf[matchLen]) matchLen++;
+            else matchLen = one[0] == crlfcrlf[0] ? 1 : 0;
+        }
+
+        string headerText = Encoding.ASCII.GetString(headerMs.ToArray());
+        string[] lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == 0) return null;
+        string[] reqParts = lines[0].Split(' ');
+        string method = reqParts[0];
+        string path = reqParts.Length > 1 ? reqParts[1] : "/";
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 1; i < lines.Length; i++)
+        {
+            int colon = lines[i].IndexOf(':');
+            if (colon > 0)
+            {
+                headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+            }
+        }
+
+        byte[] body = [];
+        if (headers.TryGetValue("content-length", out string? clStr) && int.TryParse(clStr, out int contentLen) && contentLen > 0)
+        {
+            body = new byte[contentLen];
+            int totalRead = 0;
+            while (totalRead < contentLen)
+            {
+                int r = await ns.ReadAsync(body.AsMemory(totalRead, contentLen - totalRead), ct);
+                if (r <= 0) break;
+                totalRead += r;
+            }
+        }
+        else if (headers.TryGetValue("transfer-encoding", out string? te) && te.Contains("chunked", StringComparison.OrdinalIgnoreCase))
+        {
+            using var bodyMs = new MemoryStream();
+            while (true)
+            {
+                string sizeLine = await ReadAsciiLineAsync(ns, ct);
+                int semi = sizeLine.IndexOf(';');
+                if (semi >= 0) sizeLine = sizeLine[..semi];
+                int chunkLen = Convert.ToInt32(sizeLine.Trim(), 16);
+                if (chunkLen == 0)
+                {
+                    await ReadAsciiLineAsync(ns, ct); // trailing CRLF
+                    break;
+                }
+                byte[] buf = new byte[chunkLen];
+                int got = 0;
+                while (got < chunkLen)
+                {
+                    int r = await ns.ReadAsync(buf.AsMemory(got, chunkLen - got), ct);
+                    if (r <= 0) break;
+                    got += r;
+                }
+                bodyMs.Write(buf, 0, got);
+                await ReadAsciiLineAsync(ns, ct); // chunk CRLF
+            }
+            body = bodyMs.ToArray();
+        }
+
+        return (method, path, headers, body);
+    }
+
+    private static async Task<string> ReadAsciiLineAsync(NetworkStream ns, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        byte[] one = new byte[1];
+        while (true)
+        {
+            int r = await ns.ReadAsync(one.AsMemory(0, 1), ct);
+            if (r == 0) break;
+            if (one[0] == '\n') break;
+            if (one[0] != '\r') ms.WriteByte(one[0]);
+        }
+        return Encoding.ASCII.GetString(ms.ToArray());
+    }
+
+    private static async Task SendResponseAsync(NetworkStream ns, int status, string reason, string jsonBody, Dictionary<string, string>? extraHeaders = null)
+    {
+        byte[] bodyBytes = PortableEnvironment.Utf8NoBom.GetBytes(jsonBody);
+        var sb = new StringBuilder();
+        sb.Append($"HTTP/1.1 {status} {reason}\r\n");
+        sb.Append("Content-Type: application/json; charset=utf-8\r\n");
+        sb.Append($"Content-Length: {bodyBytes.Length}\r\n");
+        sb.Append("Connection: keep-alive\r\n");
+        if (extraHeaders != null)
+        {
+            foreach (var kv in extraHeaders)
+                sb.Append($"{kv.Key}: {kv.Value}\r\n");
+        }
+        sb.Append("\r\n");
+        byte[] hdrBytes = Encoding.ASCII.GetBytes(sb.ToString());
+        await ns.WriteAsync(hdrBytes);
+        if (bodyBytes.Length > 0)
+            await ns.WriteAsync(bodyBytes);
+        await ns.FlushAsync();
+    }
+
+    public void Dispose()
+    {
+        try { _cts.Cancel(); } catch { }
+        try { _listener.Stop(); } catch { }
+        try { _loopTask?.Wait(500); } catch { }
+        _cts.Dispose();
+    }
 }

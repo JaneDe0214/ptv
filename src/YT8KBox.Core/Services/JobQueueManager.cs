@@ -18,6 +18,13 @@ public sealed class AppPersistedSettings
     public bool AutoResumeQueueOnStartup { get; set; } = true;
     public bool CleanSegmentCacheAfterMerge { get; set; } = true;
     public bool WasManuallyPaused { get; set; }
+
+    // YouTube Data API v3 極速上傳偏好設定
+    public string YouTubePrivacyStatus { get; set; } = "private";
+    public int YouTubeUploadChunkMb { get; set; } = 64;
+    public int YouTubeMaxConcurrentUploads { get; set; } = 2;
+    public bool YouTubeUploadSrtCaption { get; set; } = true;
+    public bool AutoUploadToYouTubeAfterMerge { get; set; }
 }
 
 /// <summary>
@@ -75,6 +82,18 @@ public sealed class JobQueueManager
 
     public event Action? StateChanged;
     public event Action<string>? LogEmitted;
+    public event Action<BoxJob>? JobCompleted;
+
+    public void MutateStateUnderLock(Action mutator)
+    {
+        lock (_stateLock)
+        {
+            mutator();
+        }
+    }
+
+    public Task PersistStateNowAsync(bool throttled = false) => SaveQueueStateAsync(throttled);
+    public void NotifyExternalStateChanged() => NotifyStateChanged();
 
     public JobQueueManager(HardwareAcceleratorService hwService)
     {
@@ -183,6 +202,14 @@ public sealed class JobQueueManager
                 {
                     if (item.Status == SegmentStatus.Processing)
                         item.Status = SegmentStatus.Pending;
+                }
+
+                foreach (PartResult part in job.Parts)
+                {
+                    if (part.YouTubeUploadStatus is YouTubeUploadStatus.Uploading or YouTubeUploadStatus.Queued)
+                    {
+                        part.YouTubeUploadStatus = YouTubeUploadStatus.Paused;
+                    }
                 }
 
                 RecalculateJobCounters(job);
@@ -1744,13 +1771,18 @@ public sealed class JobQueueManager
             job.Parts = assembledParts;
             job.CompletedAt = DateTime.Now;
             job.Status = JobStatus.Completed;
-            job.StatusDetail = $"已完成！共輸出 {job.Parts.Count} 個箱子影片與 YouTube 時間導航說明檔" +
+            job.StatusDetail = $"已完成！共輸出 {job.Parts.Count} 個箱子影片、.srt 字幕備註與完整時間軸清單" +
                                (job.FailedItems > 0 ? $"（略過 {job.FailedItems} 個損毀檔，可按重試補轉）" : string.Empty);
         }
 
-        EmitLog($"任務「{job.Title}」全部製作完成！共產出 {assembledParts.Count} 個 Part，輸出目錄：{outputFolderSnapshot}");
+        EmitLog($"任務「{job.Title}」全部製作完成！共產出 {assembledParts.Count} 個 Part（含同名 .srt 字幕、完整時間軸 TXT/CSV 與 5000 字 YouTube 說明），輸出目錄：{outputFolderSnapshot}");
         await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
         NotifyStateChanged();
+        try
+        {
+            JobCompleted?.Invoke(job);
+        }
+        catch { }
     }
 
     private void UpdateJobProgressTextUnderLock(
@@ -1929,7 +1961,30 @@ public sealed class JobQueueManager
             !string.Equals(plan.OldOutput, plan.NewOutput, StringComparison.OrdinalIgnoreCase))
         {
             job.OutputFolderPath = plan.NewOutput;
+            if (plan.OldOutput.Length >= 3 && plan.NewOutput.Length >= 3 && plan.OldOutput[1] == ':' && plan.NewOutput[1] == ':')
+            {
+                string newOutPrefix = plan.NewOutput[..2];
+                char oldOutDrive = char.ToUpperInvariant(plan.OldOutput[0]);
+                foreach (PartResult pr in job.Parts)
+                {
+                    pr.VideoOutputPath = ReplaceDrivePrefixIfMatched(pr.VideoOutputPath, oldOutDrive, newOutPrefix);
+                    pr.DescriptionOutputPath = ReplaceDrivePrefixIfMatched(pr.DescriptionOutputPath, oldOutDrive, newOutPrefix);
+                    pr.SrtSubtitlePath = ReplaceDrivePrefixIfMatched(pr.SrtSubtitlePath, oldOutDrive, newOutPrefix);
+                    pr.FullTimelineTxtPath = ReplaceDrivePrefixIfMatched(pr.FullTimelineTxtPath, oldOutDrive, newOutPrefix);
+                    pr.FullTimelineCsvPath = ReplaceDrivePrefixIfMatched(pr.FullTimelineCsvPath, oldOutDrive, newOutPrefix);
+                }
+            }
         }
+    }
+
+    private static string ReplaceDrivePrefixIfMatched(string path, char oldDriveUpper, string newDrivePrefix)
+    {
+        if (!string.IsNullOrWhiteSpace(path) && path.Length >= 3 && path[1] == ':' &&
+            char.ToUpperInvariant(path[0]) == oldDriveUpper)
+        {
+            return newDrivePrefix + path[2..];
+        }
+        return path;
     }
 
     private void ValidateOutputDiskBeforeEncode(BoxJob job, QualityPreset preset, string jobSegmentDir)

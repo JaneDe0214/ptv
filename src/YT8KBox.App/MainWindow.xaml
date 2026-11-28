@@ -60,7 +60,7 @@
                                    TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource TextPrimaryBrush}"/>
                     </Grid>
-                    <TextBlock Text="零裁切零拉伸原比例保真 · 跨時區拍攝時間順序排列 · 十進位 256GB / 12小時智慧分 Part · 5,000字時間導航自動產生"
+                    <TextBlock Text="零裁切零拉伸原比例保真 · 跨時區排序 · 256GB / 12小時智慧分 Part · SRT 字幕備註與完整清單 · YouTube API 極速續傳"
                                FontSize="12"
                                TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource TextSecondaryBrush}"
@@ -459,7 +459,7 @@
                         CornerRadius="10"
                         Padding="14">
                     <TabControl>
-                        <TabItem Header="📑 YouTube 時間導航目錄 (5,000字內)" Style="{StaticResource ModernTabItemStyle}">
+                        <TabItem Header="📑 時間導航／SRT／完整清單" Style="{StaticResource ModernTabItemStyle}">
                             <Grid Margin="0,8,0,0">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -469,14 +469,14 @@
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
 
-                                <!-- 第一列：分卷選擇與操作按鈕（使用 WrapPanel 確保窄視窗下按鈕完整顯示不截斷） -->
+                                <!-- 第一列：分卷選擇、檢視模式與操作按鈕（使用 WrapPanel 確保窄視窗下按鈕完整顯示不截斷） -->
                                 <WrapPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,10,2">
-                                        <TextBlock Text="選擇分卷："
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,8,2">
+                                        <TextBlock Text="分卷："
                                                    VerticalAlignment="Center"
                                                    Foreground="{DynamicResource TextPrimaryBrush}"
-                                                   Margin="0,0,6,0"/>
-                                        <ComboBox Width="168"
+                                                   Margin="0,0,4,0"/>
+                                        <ComboBox Width="148"
                                                   IsEnabled="{Binding HasSelectedJobParts}"
                                                   Style="{StaticResource ModernComboBoxStyle}"
                                                   ItemsSource="{Binding SelectedJobParts}"
@@ -485,12 +485,32 @@
                                                   ToolTip="{Binding SelectedPart.DisplayLabel}"/>
                                     </StackPanel>
 
-                                    <Button Content="📋 複製本 Part 說明文字"
+                                    <ComboBox Width="206"
+                                              Style="{StaticResource ModernComboBoxStyle}"
+                                              ItemsSource="{Binding PreviewModeOptions}"
+                                              SelectedItem="{Binding SelectedPreviewMode}"
+                                              DisplayMemberPath="DisplayLabel"
+                                              Margin="0,2,8,2"
+                                              ToolTip="即時切換預覽 YouTube 5000 字說明、零遺漏完整時間軸清單或 .srt 字幕備註檔"/>
+
+                                    <Button Content="📋 複製說明"
                                             IsEnabled="{Binding HasSelectedPart}"
                                             Style="{StaticResource AccentButtonStyle}"
                                             Margin="0,2,6,2"
                                             Click="BtnCopyDescription_Click"/>
-                                    <Button Content="📂 開啟輸出資料夾"
+                                    <Button Content="📝 開啟 SRT"
+                                            IsEnabled="{Binding HasSelectedPartSrt}"
+                                            Style="{StaticResource ModernButtonStyle}"
+                                            Margin="0,2,6,2"
+                                            ToolTip="開啟與影片同名之 .srt 字幕備註檔（VLC / PotPlayer / YouTube CC 字幕直接支援）"
+                                            Click="BtnOpenSrt_Click"/>
+                                    <Button Content="📊 完整清單(CSV)"
+                                            IsEnabled="{Binding HasSelectedPartCsv}"
+                                            Style="{StaticResource ModernButtonStyle}"
+                                            Margin="0,2,6,2"
+                                            ToolTip="使用 Excel / 試算表開啟零遺漏完整時間軸檔案清單 (UTF-8 BOM CSV)"
+                                            Click="BtnOpenCsv_Click"/>
+                                    <Button Content="📂 輸出資料夾"
                                             IsEnabled="{Binding CanRemoveJob}"
                                             Style="{StaticResource ModernButtonStyle}"
                                             Margin="0,2,6,2"
@@ -502,7 +522,7 @@
                                             Click="BtnPlayVideo_Click"/>
                                 </WrapPanel>
 
-                                <!-- 第二列：完整顯示容量 (GB / GiB)、時長與字數統計 -->
+                                <!-- 第二列：完整顯示容量 (GB / GiB)、時長、字數與字幕/上傳狀態 -->
                                 <TextBlock Grid.Row="2"
                                            Text="{Binding SelectedPartSummary}"
                                            Foreground="{DynamicResource TextSuccessStrongBrush}"
@@ -513,7 +533,7 @@
 
                                 <TextBox Grid.Row="4"
                                          Style="{StaticResource ModernTextBoxStyle}"
-                                         Text="{Binding SelectedPartDescription, Mode=OneWay}"
+                                         Text="{Binding SelectedPartPreviewText, Mode=OneWay}"
                                          IsReadOnly="True"
                                          AcceptsReturn="True"
                                          TextWrapping="Wrap"
@@ -523,6 +543,129 @@
                                          FontFamily="Consolas, Microsoft JhengHei UI"
                                          FontSize="12.5"/>
                             </Grid>
+                        </TabItem>
+
+                        <TabItem Header="☁️ YouTube API 極速上傳" Style="{StaticResource ModernTabItemStyle}">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
+                                <StackPanel>
+                                    <!-- Google OAuth 2.0 帳號授權狀態卡片 -->
+                                    <Border Background="{DynamicResource BgSubtleSurfaceBrush}"
+                                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="10,8"
+                                            Margin="0,0,0,8">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding YouTubeAuthStatusText}"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                                       FontSize="12.5"
+                                                       FontWeight="SemiBold"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,0,0,6"/>
+                                            <WrapPanel Orientation="Horizontal">
+                                                <Button Content="🔑 匯入 client_secret.json"
+                                                        Style="{StaticResource ModernButtonStyle}"
+                                                        Margin="0,2,6,2"
+                                                        Click="BtnImportYouTubeSecret_Click"/>
+                                                <Button Content="🌐 登入綁定 YouTube"
+                                                        IsEnabled="{Binding CanYouTubeSignIn}"
+                                                        Style="{StaticResource AccentButtonStyle}"
+                                                        Margin="0,2,6,2"
+                                                        Click="BtnYouTubeSignIn_Click"/>
+                                                <Button Content="登出"
+                                                        IsEnabled="{Binding CanYouTubeSignOut}"
+                                                        Style="{StaticResource ModernButtonStyle}"
+                                                        Margin="0,2,6,2"
+                                                        Click="BtnYouTubeSignOut_Click"/>
+                                                <Button Content="📖 免費 API 設定教學"
+                                                        Style="{StaticResource ModernButtonStyle}"
+                                                        Margin="0,2,0,2"
+                                                        Click="BtnYouTubeGuide_Click"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 極速續傳參數與隱私設定 -->
+                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,10,2">
+                                            <TextBlock Text="隱私權：" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,4,0"/>
+                                            <ComboBox Width="225"
+                                                      Style="{StaticResource ModernComboBoxStyle}"
+                                                      ItemsSource="{Binding YouTubePrivacyOptions}"
+                                                      SelectedItem="{Binding SelectedYouTubePrivacy}"
+                                                      DisplayMemberPath="DisplayLabel"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,10,2">
+                                            <TextBlock Text="串流分塊：" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,4,0"/>
+                                            <ComboBox Width="165"
+                                                      Style="{StaticResource ModernComboBoxStyle}"
+                                                      ItemsSource="{Binding YouTubeChunkOptions}"
+                                                      SelectedItem="{Binding SelectedYouTubeChunk}"
+                                                      DisplayMemberPath="DisplayLabel"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,0,2">
+                                            <TextBlock Text="並行數：" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,4,0"/>
+                                            <ComboBox Width="170"
+                                                      Style="{StaticResource ModernComboBoxStyle}"
+                                                      ItemsSource="{Binding YouTubeConcurrencyOptions}"
+                                                      SelectedItem="{Binding SelectedYouTubeConcurrency}"
+                                                      DisplayMemberPath="DisplayLabel"/>
+                                        </StackPanel>
+                                    </WrapPanel>
+
+                                    <WrapPanel Orientation="Horizontal" Margin="2,0,0,8">
+                                        <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
+                                                  IsChecked="{Binding YouTubeUploadSrtCaption}"
+                                                  Margin="0,2,16,2"
+                                                  Content="自動上傳同名 .srt 作為 YouTube CC 字幕備註（顯示每張照片／影片／錄音檔名與時間）"/>
+                                        <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
+                                                  IsChecked="{Binding AutoUploadToYouTube}"
+                                                  Margin="0,2,0,2"
+                                                  Content="箱子封裝完成後自動一鍵排入極速上傳"/>
+                                    </WrapPanel>
+
+                                    <!-- 一鍵上傳與續傳控制列 -->
+                                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <Button Content="🚀 上傳目前選取 Part"
+                                                IsEnabled="{Binding CanUploadSelectedPart}"
+                                                Style="{StaticResource AccentButtonStyle}"
+                                                Margin="0,2,6,2"
+                                                Click="BtnUploadSelectedPart_Click"/>
+                                        <Button Content="🚀 一鍵上傳本任務全部 Part"
+                                                IsEnabled="{Binding CanUploadAllJobParts}"
+                                                Style="{StaticResource AccentButtonStyle}"
+                                                Margin="0,2,6,2"
+                                                Click="BtnUploadAllParts_Click"/>
+                                        <Button Content="⏸ 暫停上傳 (保留斷點)"
+                                                IsEnabled="{Binding CanPauseYouTubeUploads}"
+                                                Style="{StaticResource ModernButtonStyle}"
+                                                Margin="0,2,6,2"
+                                                Click="BtnPauseYouTubeUpload_Click"/>
+                                        <Button Content="🔗 開啟已上傳影片"
+                                                IsEnabled="{Binding CanOpenUploadedYouTubeUrl}"
+                                                Style="{StaticResource ModernButtonStyle}"
+                                                Margin="0,2,0,2"
+                                                Click="BtnOpenYouTubeUrl_Click"/>
+                                    </WrapPanel>
+
+                                    <!-- 即時速率、進度條與單卷詳細狀態 -->
+                                    <ProgressBar Minimum="0"
+                                                 Maximum="100"
+                                                 Value="{Binding YouTubeUploadProgressPercent, Mode=OneWay}"
+                                                 Height="8"
+                                                 Margin="0,0,0,6"/>
+                                    <TextBlock Text="{Binding YouTubeLiveSummary}"
+                                               Foreground="{DynamicResource TextAccentInfoBrush}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,0,4"/>
+                                    <TextBlock Text="{Binding SelectedPartUploadDetail}"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </ScrollViewer>
                         </TabItem>
 
                         <TabItem Header="🖥️ 即時硬體與封裝日誌" Style="{StaticResource ModernTabItemStyle}">

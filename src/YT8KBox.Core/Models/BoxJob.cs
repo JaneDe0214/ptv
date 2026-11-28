@@ -1,7 +1,17 @@
 namespace YT8KBox.Core.Models;
 
+public enum YouTubeUploadStatus
+{
+    NotUploaded,
+    Queued,
+    Uploading,
+    Paused,
+    Completed,
+    Failed
+}
+
 /// <summary>
-/// 超過 YouTube 12 小時或 256 GB 上限時自動分 Part 的單一 Part 成果與 5000 字內時間導航目錄
+/// 超過 YouTube 12 小時或 256 GB 上限時自動分 Part 的單一 Part 成果、5000 字內時間導航目錄、SRT 字幕備註與完整時間軸清單
 /// </summary>
 public sealed class PartResult
 {
@@ -9,6 +19,9 @@ public sealed class PartResult
     public int TotalParts { get; set; }
     public string VideoOutputPath { get; set; } = string.Empty;
     public string DescriptionOutputPath { get; set; } = string.Empty;
+    public string SrtSubtitlePath { get; set; } = string.Empty;
+    public string FullTimelineTxtPath { get; set; } = string.Empty;
+    public string FullTimelineCsvPath { get; set; } = string.Empty;
     public long FileSizeBytes { get; set; }
     public double TotalDurationSeconds { get; set; }
     public int ItemCount { get; set; }
@@ -18,7 +31,31 @@ public sealed class PartResult
     public DateTime LatestCaptureTime { get; set; }
     public string YouTubeDescription { get; set; } = string.Empty;
     public int DescriptionCharCount => YouTubeDescription?.Length ?? 0;
+
+    // YouTube Data API v3 極速斷點續傳狀態（持久化於 queue_state.json，支援跨開機斷點續傳）
+    public YouTubeUploadStatus YouTubeUploadStatus { get; set; } = YouTubeUploadStatus.NotUploaded;
+    public string YouTubeUploadSessionUri { get; set; } = string.Empty;
+    public long YouTubeUploadedBytes { get; set; }
+    public string YouTubeVideoId { get; set; } = string.Empty;
+    public string YouTubeVideoUrl { get; set; } = string.Empty;
+    public string YouTubePrivacyStatus { get; set; } = "private";
+    public bool YouTubeCaptionUploaded { get; set; }
+    public string? YouTubeUploadError { get; set; }
+    public DateTime? YouTubeUploadedAt { get; set; }
+
     public string DisplayLabel => TotalParts > 1 ? $"Part {PartNumber} / {TotalParts}" : "單卷完整箱 (Part 1)";
+
+    public string UploadStatusDisplay => YouTubeUploadStatus switch
+    {
+        YouTubeUploadStatus.Queued => "排隊等待上傳",
+        YouTubeUploadStatus.Uploading when FileSizeBytes > 0 => $"上傳中 ({Math.Clamp(YouTubeUploadedBytes * 100.0 / FileSizeBytes, 0, 100):F1}%)",
+        YouTubeUploadStatus.Uploading => "上傳中...",
+        YouTubeUploadStatus.Paused when FileSizeBytes > 0 => $"已暫停 ({Math.Clamp(YouTubeUploadedBytes * 100.0 / FileSizeBytes, 0, 100):F1}% 可續傳)",
+        YouTubeUploadStatus.Paused => "已暫停 (可續傳)",
+        YouTubeUploadStatus.Completed => YouTubeCaptionUploaded ? "已上傳 (含 CC 字幕)" : "已上傳",
+        YouTubeUploadStatus.Failed => "上傳失敗 (可續傳重試)",
+        _ => "尚未上傳"
+    };
 }
 
 public enum JobStatus

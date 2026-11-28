@@ -181,28 +181,31 @@ public sealed class PartSplitterAndChapterService
                 int partDigits = Math.Max(2, currentPartNo.ToString(CultureInfo.InvariantCulture).Length);
                 string stem = $"{safeBaseName}_{boxTag}箱{collisionTag}_Part{currentPartNo.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}";
                 string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
-                string finalDescPath = Path.Combine(job.OutputFolderPath, stem + "_YouTube說明導航.txt");
 
                 MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
 
                 int interimTotal = Math.Max(2, currentPartNo);
-                string ytDescription = GenerateYouTubeDescription(
+                var sidecars = WritePartMetadataSidecars(
+                    outputFolder: job.OutputFolderPath,
+                    stem: stem,
                     boxTitle: safeBaseName,
                     rootFolderDisplayName: rootFolderName,
                     partNumber: currentPartNo,
                     totalParts: interimTotal,
                     partItems: bucket,
                     useSubfolderMode: hasAnySubfoldersInRoot,
+                    videoFileSizeBytes: actualBytes,
                     actualPartDurationSeconds: actualDur);
-
-                PortableEnvironment.AtomicWriteAllText(finalDescPath, ytDescription);
 
                 produced.Add(new PartResult
                 {
                     PartNumber = currentPartNo,
                     TotalParts = interimTotal,
                     VideoOutputPath = finalVideoPath,
-                    DescriptionOutputPath = finalDescPath,
+                    DescriptionOutputPath = sidecars.DescPath,
+                    SrtSubtitlePath = sidecars.SrtPath,
+                    FullTimelineTxtPath = sidecars.TxtPath,
+                    FullTimelineCsvPath = sidecars.CsvPath,
                     FileSizeBytes = actualBytes,
                     TotalDurationSeconds = actualDur,
                     ItemCount = bucket.Count,
@@ -210,7 +213,7 @@ public sealed class PartSplitterAndChapterService
                     LastItemIndex = bucket[^1].Index,
                     EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
                     LatestCaptureTime = bucket.Max(x => x.CaptureTime),
-                    YouTubeDescription = ytDescription
+                    YouTubeDescription = sidecars.YouTubeDescription
                 });
 
                 currentPartNo++;
@@ -298,20 +301,14 @@ public sealed class PartSplitterAndChapterService
             var ownPreviousPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (PartResult oldPart in job.Parts)
             {
-                if (!string.IsNullOrWhiteSpace(oldPart.VideoOutputPath))
-                    ownPreviousPaths.Add(NormalizeCleanFullPath(oldPart.VideoOutputPath));
-                if (!string.IsNullOrWhiteSpace(oldPart.DescriptionOutputPath))
-                    ownPreviousPaths.Add(NormalizeCleanFullPath(oldPart.DescriptionOutputPath));
+                AddPartPathsToSet(ownPreviousPaths, oldPart);
             }
 
             var finalParts = new List<PartResult>(existingRollingParts);
             var writtenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (PartResult rp in existingRollingParts)
             {
-                if (!string.IsNullOrWhiteSpace(rp.VideoOutputPath))
-                    writtenPaths.Add(NormalizeCleanFullPath(rp.VideoOutputPath));
-                if (!string.IsNullOrWhiteSpace(rp.DescriptionOutputPath))
-                    writtenPaths.Add(NormalizeCleanFullPath(rp.DescriptionOutputPath));
+                AddPartPathsToSet(writtenPaths, rp);
             }
 
             if (remainingItems.Count > 0)
@@ -360,20 +357,30 @@ public sealed class PartSplitterAndChapterService
                             int partDigits = Math.Max(2, Math.Max(estTotal, nextPartNo).ToString(CultureInfo.InvariantCulture).Length);
                             string stem = $"{safeBaseName}_{boxTag}箱{collisionTag}_Part{nextPartNo.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}";
                             string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
-                            string finalDescPath = Path.Combine(job.OutputFolderPath, stem + "_YouTube說明導航.txt");
 
                             MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
 
-                            string ytDesc = GenerateYouTubeDescription(
-                                safeBaseName, rootFolderName, nextPartNo, estTotal, bucket, hasAnySubfoldersInRoot, actualDur);
-                            PortableEnvironment.AtomicWriteAllText(finalDescPath, ytDesc);
+                            var sidecars = WritePartMetadataSidecars(
+                                outputFolder: job.OutputFolderPath,
+                                stem: stem,
+                                boxTitle: safeBaseName,
+                                rootFolderDisplayName: rootFolderName,
+                                partNumber: nextPartNo,
+                                totalParts: estTotal,
+                                partItems: bucket,
+                                useSubfolderMode: hasAnySubfoldersInRoot,
+                                videoFileSizeBytes: actualBytes,
+                                actualPartDurationSeconds: actualDur);
 
                             var partResult = new PartResult
                             {
                                 PartNumber = nextPartNo,
                                 TotalParts = estTotal,
                                 VideoOutputPath = finalVideoPath,
-                                DescriptionOutputPath = finalDescPath,
+                                DescriptionOutputPath = sidecars.DescPath,
+                                SrtSubtitlePath = sidecars.SrtPath,
+                                FullTimelineTxtPath = sidecars.TxtPath,
+                                FullTimelineCsvPath = sidecars.CsvPath,
                                 FileSizeBytes = actualBytes,
                                 TotalDurationSeconds = actualDur,
                                 ItemCount = bucket.Count,
@@ -381,12 +388,11 @@ public sealed class PartSplitterAndChapterService
                                 LastItemIndex = bucket[^1].Index,
                                 EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
                                 LatestCaptureTime = bucket.Max(x => x.CaptureTime),
-                                YouTubeDescription = ytDesc
+                                YouTubeDescription = sidecars.YouTubeDescription
                             };
 
                             finalParts.Add(partResult);
-                            writtenPaths.Add(NormalizeCleanFullPath(finalVideoPath));
-                            writtenPaths.Add(NormalizeCleanFullPath(finalDescPath));
+                            AddPartPathsToSet(writtenPaths, partResult);
 
                             if (onIncrementalPartFinalizedAsync != null)
                             {
@@ -451,30 +457,30 @@ public sealed class PartSplitterAndChapterService
 
                             string stem = $"{safeBaseName}_{boxTag}箱{finalCollisionTag}{partSuffix}";
                             string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
-                            string finalDescPath = Path.Combine(job.OutputFolderPath, stem + "_YouTube說明導航.txt");
 
                             MoveFileExtendedWithRetry(staged.TempMergedVideoPath, finalVideoPath);
 
-                            string ytDescription = GenerateYouTubeDescription(
+                            var sidecars = WritePartMetadataSidecars(
+                                outputFolder: job.OutputFolderPath,
+                                stem: stem,
                                 boxTitle: safeBaseName,
                                 rootFolderDisplayName: rootFolderName,
                                 partNumber: partNo,
                                 totalParts: finalTotalParts,
                                 partItems: staged.Items,
                                 useSubfolderMode: hasAnySubfoldersInRoot,
+                                videoFileSizeBytes: staged.FileSize,
                                 actualPartDurationSeconds: staged.ActualDuration);
 
-                            PortableEnvironment.AtomicWriteAllText(finalDescPath, ytDescription);
-
-                            writtenPaths.Add(NormalizeCleanFullPath(finalVideoPath));
-                            writtenPaths.Add(NormalizeCleanFullPath(finalDescPath));
-
-                            finalParts.Add(new PartResult
+                            var builtPart = new PartResult
                             {
                                 PartNumber = partNo,
                                 TotalParts = finalTotalParts,
                                 VideoOutputPath = finalVideoPath,
-                                DescriptionOutputPath = finalDescPath,
+                                DescriptionOutputPath = sidecars.DescPath,
+                                SrtSubtitlePath = sidecars.SrtPath,
+                                FullTimelineTxtPath = sidecars.TxtPath,
+                                FullTimelineCsvPath = sidecars.CsvPath,
                                 FileSizeBytes = staged.FileSize,
                                 TotalDurationSeconds = staged.ActualDuration,
                                 ItemCount = staged.Items.Count,
@@ -482,8 +488,11 @@ public sealed class PartSplitterAndChapterService
                                 LastItemIndex = staged.Items[^1].Index,
                                 EarliestCaptureTime = staged.Items.Min(x => x.CaptureTime),
                                 LatestCaptureTime = staged.Items.Max(x => x.CaptureTime),
-                                YouTubeDescription = ytDescription
-                            });
+                                YouTubeDescription = sidecars.YouTubeDescription
+                            };
+
+                            AddPartPathsToSet(writtenPaths, builtPart);
+                            finalParts.Add(builtPart);
                         }
                     }
                     finally
@@ -517,45 +526,61 @@ public sealed class PartSplitterAndChapterService
                         string newStem = $"{safeBaseName}_{boxTag}箱{effectiveCollision}{expectedPartTag}";
                         string newVid = Path.Combine(job.OutputFolderPath, newStem + preset.ContainerExtension);
                         string newDesc = Path.Combine(job.OutputFolderPath, newStem + "_YouTube說明導航.txt");
+                        string newSrt = Path.Combine(job.OutputFolderPath, newStem + ".srt");
+                        string newTxt = Path.Combine(job.OutputFolderPath, newStem + "_完整時間軸清單.txt");
+                        string newCsv = Path.Combine(job.OutputFolderPath, newStem + "_完整時間軸清單.csv");
                         if (File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.VideoOutputPath)))
                         {
                             MoveFileExtendedWithRetry(pr.VideoOutputPath, newVid);
                             pr.VideoOutputPath = newVid;
                         }
-                        if (!string.IsNullOrWhiteSpace(pr.DescriptionOutputPath) &&
-                            File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.DescriptionOutputPath)))
-                        {
-                            SegmentTranscoderService.SafeDeleteFile(pr.DescriptionOutputPath);
-                        }
+                        SafeDeleteSidecarIfExists(pr.DescriptionOutputPath);
+                        SafeDeleteSidecarIfExists(pr.SrtSubtitlePath);
+                        SafeDeleteSidecarIfExists(pr.FullTimelineTxtPath);
+                        SafeDeleteSidecarIfExists(pr.FullTimelineCsvPath);
                         pr.DescriptionOutputPath = newDesc;
+                        pr.SrtSubtitlePath = newSrt;
+                        pr.FullTimelineTxtPath = newTxt;
+                        pr.FullTimelineCsvPath = newCsv;
                         needsDescRefresh = true;
                     }
                 }
 
-                if (needsDescRefresh && !string.IsNullOrWhiteSpace(pr.DescriptionOutputPath))
+                bool missingSidecar = string.IsNullOrWhiteSpace(pr.SrtSubtitlePath) ||
+                                      !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.SrtSubtitlePath)) ||
+                                      string.IsNullOrWhiteSpace(pr.FullTimelineTxtPath) ||
+                                      !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.FullTimelineTxtPath)) ||
+                                      string.IsNullOrWhiteSpace(pr.FullTimelineCsvPath) ||
+                                      !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.FullTimelineCsvPath));
+
+                if ((needsDescRefresh || missingSidecar) && !string.IsNullOrWhiteSpace(pr.VideoOutputPath))
                 {
                     var partItems = allCompletedItems
                         .Where(x => x.Index >= pr.FirstItemIndex && x.Index <= pr.LastItemIndex)
                         .ToList();
                     if (partItems.Count > 0)
                     {
-                        string refreshedDesc = GenerateYouTubeDescription(
+                        string currentStem = Path.GetFileNameWithoutExtension(pr.VideoOutputPath);
+                        var sidecars = WritePartMetadataSidecars(
+                            outputFolder: job.OutputFolderPath,
+                            stem: currentStem,
                             boxTitle: safeBaseName,
                             rootFolderDisplayName: rootFolderName,
                             partNumber: pr.PartNumber,
                             totalParts: finalTotal,
                             partItems: partItems,
                             useSubfolderMode: hasAnySubfoldersInRoot,
+                            videoFileSizeBytes: pr.FileSizeBytes,
                             actualPartDurationSeconds: pr.TotalDurationSeconds);
-                        PortableEnvironment.AtomicWriteAllText(pr.DescriptionOutputPath, refreshedDesc);
-                        pr.YouTubeDescription = refreshedDesc;
+                        pr.DescriptionOutputPath = sidecars.DescPath;
+                        pr.SrtSubtitlePath = sidecars.SrtPath;
+                        pr.FullTimelineTxtPath = sidecars.TxtPath;
+                        pr.FullTimelineCsvPath = sidecars.CsvPath;
+                        pr.YouTubeDescription = sidecars.YouTubeDescription;
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(pr.VideoOutputPath))
-                    writtenPaths.Add(NormalizeCleanFullPath(pr.VideoOutputPath));
-                if (!string.IsNullOrWhiteSpace(pr.DescriptionOutputPath))
-                    writtenPaths.Add(NormalizeCleanFullPath(pr.DescriptionOutputPath));
+                AddPartPathsToSet(writtenPaths, pr);
             }
 
             // 僅刪除本任務自身先前產出過（位於 ownPreviousPaths 白名單內）且不在本次新產出清單內的舊檔案，100% 不誤傷其他任務成品！
@@ -744,27 +769,27 @@ public sealed class PartSplitterAndChapterService
                 int pNum = i + 1;
                 string partSuffix = checkCount > 1 ? $"_Part{pNum.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}" : string.Empty;
                 string stem = $"{safeBaseName}_{boxTag}箱{candidateTag}{partSuffix}";
-                string vidPath = Path.Combine(outputFolder, stem + containerExt);
-                string descPath = Path.Combine(outputFolder, stem + "_YouTube說明導航.txt");
+                string[] candidatePaths =
+                [
+                    Path.Combine(outputFolder, stem + containerExt),
+                    Path.Combine(outputFolder, stem + "_YouTube說明導航.txt"),
+                    Path.Combine(outputFolder, stem + ".srt"),
+                    Path.Combine(outputFolder, stem + "_完整時間軸清單.txt"),
+                    Path.Combine(outputFolder, stem + "_完整時間軸清單.csv")
+                ];
 
-                string cleanVid = NormalizeCleanFullPath(vidPath);
-                string cleanDesc = NormalizeCleanFullPath(descPath);
-
-                if (sourcePathsSet.Contains(cleanVid) || sourcePathsSet.Contains(cleanDesc))
+                foreach (string cand in candidatePaths)
                 {
-                    anyConflict = true;
-                    break;
+                    string cleanCand = NormalizeCleanFullPath(cand);
+                    if (sourcePathsSet.Contains(cleanCand) ||
+                        (File.Exists(PortableEnvironment.ToExtendedSyntaxPath(cand)) && !ownPreviousPaths.Contains(cleanCand)))
+                    {
+                        anyConflict = true;
+                        break;
+                    }
                 }
-
-                bool vidExists = File.Exists(PortableEnvironment.ToExtendedSyntaxPath(vidPath));
-                bool descExists = File.Exists(PortableEnvironment.ToExtendedSyntaxPath(descPath));
-
-                if ((vidExists && !ownPreviousPaths.Contains(cleanVid)) ||
-                    (descExists && !ownPreviousPaths.Contains(cleanDesc)))
-                {
-                    anyConflict = true;
+                if (anyConflict)
                     break;
-                }
             }
 
             if (!anyConflict)
@@ -1488,5 +1513,354 @@ public sealed class PartSplitterAndChapterService
         }
 
         return current;
+    }
+
+    private sealed record SidecarWriteOutcome(
+        string YouTubeDescription,
+        string DescPath,
+        string SrtPath,
+        string TxtPath,
+        string CsvPath);
+
+    private SidecarWriteOutcome WritePartMetadataSidecars(
+        string outputFolder,
+        string stem,
+        string boxTitle,
+        string rootFolderDisplayName,
+        int partNumber,
+        int totalParts,
+        IReadOnlyList<MediaItem> partItems,
+        bool useSubfolderMode,
+        long videoFileSizeBytes,
+        double actualPartDurationSeconds)
+    {
+        string descPath = Path.Combine(outputFolder, stem + "_YouTube說明導航.txt");
+        string srtPath = Path.Combine(outputFolder, stem + ".srt");
+        string txtPath = Path.Combine(outputFolder, stem + "_完整時間軸清單.txt");
+        string csvPath = Path.Combine(outputFolder, stem + "_完整時間軸清單.csv");
+
+        string ytDesc = GenerateYouTubeDescription(
+            boxTitle: boxTitle,
+            rootFolderDisplayName: rootFolderDisplayName,
+            partNumber: partNumber,
+            totalParts: totalParts,
+            partItems: partItems,
+            useSubfolderMode: useSubfolderMode,
+            actualPartDurationSeconds: actualPartDurationSeconds);
+
+        string srtText = GenerateSrtSubtitle(partItems, actualPartDurationSeconds);
+        string fullTxt = GenerateFullTimelineTxt(
+            boxTitle: boxTitle,
+            partNumber: partNumber,
+            totalParts: totalParts,
+            partItems: partItems,
+            videoFileSizeBytes: videoFileSizeBytes,
+            actualPartDurationSeconds: actualPartDurationSeconds,
+            srtFileName: Path.GetFileName(srtPath));
+        string fullCsv = GenerateFullTimelineCsv(partNumber, partItems, actualPartDurationSeconds);
+
+        // .txt 與 .srt 採 UTF-8 無 BOM（嚴格符合 YouTube captions.insert 與現代播放器規範）；
+        // .csv 採 UTF-8 含 BOM，讓 Windows Excel 直接雙擊開啟時中文 100% 不亂碼！
+        PortableEnvironment.AtomicWriteAllText(descPath, ytDesc);
+        PortableEnvironment.AtomicWriteAllText(srtPath, srtText);
+        PortableEnvironment.AtomicWriteAllText(txtPath, fullTxt);
+        PortableEnvironment.AtomicWriteAllText(csvPath, fullCsv, includeUtf8Bom: true);
+
+        return new SidecarWriteOutcome(ytDesc, descPath, srtPath, txtPath, csvPath);
+    }
+
+    private static void AddPartPathsToSet(HashSet<string> set, PartResult part)
+    {
+        if (!string.IsNullOrWhiteSpace(part.VideoOutputPath))
+            set.Add(NormalizeCleanFullPath(part.VideoOutputPath));
+        if (!string.IsNullOrWhiteSpace(part.DescriptionOutputPath))
+            set.Add(NormalizeCleanFullPath(part.DescriptionOutputPath));
+        if (!string.IsNullOrWhiteSpace(part.SrtSubtitlePath))
+            set.Add(NormalizeCleanFullPath(part.SrtSubtitlePath));
+        if (!string.IsNullOrWhiteSpace(part.FullTimelineTxtPath))
+            set.Add(NormalizeCleanFullPath(part.FullTimelineTxtPath));
+        if (!string.IsNullOrWhiteSpace(part.FullTimelineCsvPath))
+            set.Add(NormalizeCleanFullPath(part.FullTimelineCsvPath));
+    }
+
+    private static void SafeDeleteSidecarIfExists(string? path)
+    {
+        if (!string.IsNullOrWhiteSpace(path) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(path)))
+        {
+            SegmentTranscoderService.SafeDeleteFile(path);
+        }
+    }
+
+    private readonly record struct AlignedTimelineEntry(int SequenceNumber, long StartMs, long EndMs, MediaItem Item);
+
+    private static List<AlignedTimelineEntry> ComputeAlignedItemTimeRanges(
+        IReadOnlyList<MediaItem> partItems,
+        double? actualPartDurationSeconds)
+    {
+        var result = new List<AlignedTimelineEntry>(partItems.Count);
+        if (partItems.Count == 0)
+            return result;
+
+        double plannedSum = partItems.Sum(x => Math.Max(0.05, x.EncodedDurationSeconds));
+        double effectiveTotal = (actualPartDurationSeconds.HasValue && actualPartDurationSeconds.Value > 0.05)
+            ? actualPartDurationSeconds.Value
+            : plannedSum;
+        double driftScale = (plannedSum > 0.05 && actualPartDurationSeconds.HasValue && actualPartDurationSeconds.Value > 0.05)
+            ? Math.Clamp(actualPartDurationSeconds.Value / plannedSum, 0.98, 1.02)
+            : 1.0;
+
+        long totalMs = Math.Max(100L, (long)Math.Round(effectiveTotal * 1000.0));
+        double cumSec = 0.0;
+        long prevEndMs = 0L;
+
+        for (int i = 0; i < partItems.Count; i++)
+        {
+            MediaItem item = partItems[i];
+            double durSec = Math.Max(0.05, item.EncodedDurationSeconds);
+            long rawStartMs = i == 0 ? 0L : (long)Math.Round(cumSec * driftScale * 1000.0);
+            long startMs = Math.Max(prevEndMs, rawStartMs);
+
+            long rawEndMs = (i == partItems.Count - 1)
+                ? totalMs
+                : (long)Math.Round((cumSec + durSec) * driftScale * 1000.0);
+            long endMs = Math.Max(startMs + 50L, rawEndMs);
+
+            result.Add(new AlignedTimelineEntry(i + 1, startMs, endMs, item));
+            cumSec += durSec;
+            prevEndMs = endMs;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 產生與影片同名之標準 SubRip (.srt) 字幕備註檔（UTF-8 無 BOM，零遺漏列出每張照片、影片與錄音的編號、拍攝時間、規格與檔案路徑）：
+    /// 1. 支援 VLC / PotPlayer / MPC-HC / MPV / Kodi / Infuse 自動掛載，且完全不燒死於 8K 畫面上。
+    /// 2. 100% 相容 YouTube Data API v3 captions.insert，上傳後於 YouTube 開啟 [CC 字幕] 即可逐筆查看所有檔案詳細資訊！
+    /// </summary>
+    public string GenerateSrtSubtitle(
+        IReadOnlyList<MediaItem> partItems,
+        double? actualPartDurationSeconds = null)
+    {
+        var timeline = ComputeAlignedItemTimeRanges(partItems, actualPartDurationSeconds);
+        if (timeline.Count == 0)
+            return string.Empty;
+
+        int total = timeline.Count;
+        var sb = new StringBuilder(total * 140);
+
+        foreach (AlignedTimelineEntry e in timeline)
+        {
+            MediaItem item = e.Item;
+            string kindLabel = FormatMediaKindZh(item.Kind);
+            string specLabel = BuildCompactMediaSpec(item);
+            string line1 = $"[{e.SequenceNumber}/{total}] {item.CaptureTime:yyyy-MM-dd HH:mm:ss} ｜ {kindLabel}" +
+                           (string.IsNullOrEmpty(specLabel) ? string.Empty : $" ({specLabel})");
+
+            string rawPath = !string.IsNullOrWhiteSpace(item.RelativePath) ? item.RelativePath : item.FileName;
+            string line2 = SanitizeSrtLine(rawPath.Replace('\\', '/'));
+
+            sb.Append(e.SequenceNumber.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append(FormatSrtTimestamp(e.StartMs)).Append(" --> ").Append(FormatSrtTimestamp(e.EndMs)).Append('\n');
+            sb.Append(SanitizeSrtLine(line1)).Append('\n');
+            sb.Append(line2).Append("\n\n");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 產生完整零遺漏時間軸清單純文字版（不受 YouTube 5,000 字截斷，精確記錄每一張照片／影片／錄音的毫秒起訖時間、拍攝時間、解析度／編碼與路徑）
+    /// </summary>
+    public string GenerateFullTimelineTxt(
+        string boxTitle,
+        int partNumber,
+        int totalParts,
+        IReadOnlyList<MediaItem> partItems,
+        long videoFileSizeBytes,
+        double? actualPartDurationSeconds = null,
+        string? srtFileName = null)
+    {
+        var timeline = ComputeAlignedItemTimeRanges(partItems, actualPartDurationSeconds);
+        if (timeline.Count == 0)
+            return string.Empty;
+
+        DateTime minDate = partItems.Min(x => x.CaptureTime);
+        DateTime maxDate = partItems.Max(x => x.CaptureTime);
+        int photoCount = partItems.Count(x => x.Kind == MediaKind.Photo);
+        int videoCount = partItems.Count(x => x.Kind == MediaKind.Video);
+        int audioCount = partItems.Count(x => x.Kind == MediaKind.Audio);
+        double totalDur = (actualPartDurationSeconds.HasValue && actualPartDurationSeconds.Value > 0.05)
+            ? actualPartDurationSeconds.Value
+            : partItems.Sum(x => Math.Max(0.05, x.EncodedDurationSeconds));
+
+        var sb = new StringBuilder(timeline.Count * 160 + 512);
+        sb.AppendLine("================================================================================");
+        sb.AppendLine(totalParts > 1
+            ? $"  【{boxTitle} - Part {partNumber}/{totalParts}】完整零遺漏時間軸檔案清單"
+            : $"  【{boxTitle}】完整零遺漏時間軸檔案清單");
+        sb.AppendLine("================================================================================");
+        sb.AppendLine($"拍攝時間跨度：{minDate:yyyy-MM-dd HH:mm:ss} ～ {maxDate:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"總項目數量  ：共 {partItems.Count} 筆（照片 {photoCount}、影片 {videoCount}、錄音 {audioCount}）");
+        sb.AppendLine($"影片總長度  ：{FormatManifestTimestamp((long)Math.Round(totalDur * 1000.0))} ｜ 檔案大小：{videoFileSizeBytes / 1_000_000_000.0:F2} GB ({videoFileSizeBytes:N0} Bytes)");
+        if (!string.IsNullOrWhiteSpace(srtFileName))
+        {
+            sb.AppendLine($"配套字幕檔  ：{srtFileName}（與影片同名，VLC / PotPlayer / YouTube CC 字幕直接支援）");
+        }
+        sb.AppendLine("--------------------------------------------------------------------------------");
+
+        int digits = Math.Max(4, timeline.Count.ToString(CultureInfo.InvariantCulture).Length);
+        foreach (AlignedTimelineEntry e in timeline)
+        {
+            MediaItem item = e.Item;
+            double segSec = Math.Max(0.05, (e.EndMs - e.StartMs) / 1000.0);
+            string kindLabel = FormatMediaKindZh(item.Kind);
+            string spec = BuildCompactMediaSpec(item);
+            string sizeText = FormatHumanBytes(item.SourceFileSizeBytes);
+            string timeSrc = string.IsNullOrWhiteSpace(item.TimeSource) ? "未知" : item.TimeSource;
+            string relPath = !string.IsNullOrWhiteSpace(item.RelativePath) ? item.RelativePath : item.FileName;
+
+            sb.Append('#').Append(e.SequenceNumber.ToString($"D{digits}", CultureInfo.InvariantCulture))
+              .Append(" | ").Append(FormatManifestTimestamp(e.StartMs)).Append(" - ").Append(FormatManifestTimestamp(e.EndMs))
+              .Append(" (").Append(segSec.ToString("F2", CultureInfo.InvariantCulture)).Append("s)")
+              .Append(" | ").Append(kindLabel)
+              .Append(" | 拍攝: ").Append(item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
+              .Append(" [").Append(timeSrc).Append(']');
+            if (!string.IsNullOrEmpty(spec))
+                sb.Append(" | ").Append(spec);
+            sb.Append(" | ").Append(sizeText)
+              .Append(" | ").AppendLine(relPath);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 產生完整零遺漏時間軸清單 CSV 試算表版（供 Excel / Google Sheets 快速搜尋與歸檔）
+    /// </summary>
+    public string GenerateFullTimelineCsv(
+        int partNumber,
+        IReadOnlyList<MediaItem> partItems,
+        double? actualPartDurationSeconds = null)
+    {
+        var timeline = ComputeAlignedItemTimeRanges(partItems, actualPartDurationSeconds);
+        var sb = new StringBuilder(timeline.Count * 160 + 256);
+        sb.AppendLine("Part,序號,開始時間,結束時間,區段秒數,類型,拍攝時間,時間來源,子資料夾,檔案名稱,完整相對路徑,原始寬度,原始高度,視訊編碼,音訊編碼,取樣率Hz,原始大小Bytes");
+
+        foreach (AlignedTimelineEntry e in timeline)
+        {
+            MediaItem item = e.Item;
+            double segSec = Math.Max(0.05, (e.EndMs - e.StartMs) / 1000.0);
+            sb.Append(partNumber.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(e.SequenceNumber.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(CsvEscape(FormatManifestTimestamp(e.StartMs))).Append(',')
+              .Append(CsvEscape(FormatManifestTimestamp(e.EndMs))).Append(',')
+              .Append(segSec.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+              .Append(CsvEscape(FormatMediaKindZh(item.Kind))).Append(',')
+              .Append(CsvEscape(item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))).Append(',')
+              .Append(CsvEscape(item.TimeSource)).Append(',')
+              .Append(CsvEscape(item.FirstLevelSubfolder)).Append(',')
+              .Append(CsvEscape(item.FileName)).Append(',')
+              .Append(CsvEscape(!string.IsNullOrWhiteSpace(item.RelativePath) ? item.RelativePath : item.FileName)).Append(',')
+              .Append(item.SourceWidth.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(item.SourceHeight.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(CsvEscape(item.SourceVideoCodec)).Append(',')
+              .Append(CsvEscape(item.AudioCodec)).Append(',')
+              .Append(item.AudioSampleRate.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(item.SourceFileSizeBytes.ToString(CultureInfo.InvariantCulture))
+              .Append('\n');
+        }
+
+        return sb.ToString();
+    }
+
+    private static string FormatMediaKindZh(MediaKind kind) => kind switch
+    {
+        MediaKind.Video => "影片",
+        MediaKind.Audio => "錄音",
+        _ => "照片"
+    };
+
+    private static string BuildCompactMediaSpec(MediaItem item)
+    {
+        if (item.Kind == MediaKind.Audio)
+        {
+            var parts = new List<string>(3);
+            if (!string.IsNullOrWhiteSpace(item.AudioCodec)) parts.Add(item.AudioCodec.ToUpperInvariant());
+            if (item.AudioSampleRate > 0) parts.Add($"{item.AudioSampleRate / 1000.0:0.#}kHz");
+            if (item.EncodedDurationSeconds > 0.05) parts.Add(FormatShortDuration(item.EncodedDurationSeconds));
+            return string.Join(", ", parts);
+        }
+
+        if (item.Kind == MediaKind.Video)
+        {
+            var parts = new List<string>(3);
+            if (item.SourceWidth > 0 && item.SourceHeight > 0) parts.Add($"{item.SourceWidth}×{item.SourceHeight}");
+            if (!string.IsNullOrWhiteSpace(item.SourceVideoCodec)) parts.Add(item.SourceVideoCodec);
+            if (item.EncodedDurationSeconds > 0.05) parts.Add(FormatShortDuration(item.EncodedDurationSeconds));
+            return string.Join(", ", parts);
+        }
+
+        return (item.SourceWidth > 0 && item.SourceHeight > 0)
+            ? $"{item.SourceWidth}×{item.SourceHeight}"
+            : string.Empty;
+    }
+
+    private static string FormatShortDuration(double seconds)
+    {
+        int totalSec = Math.Max(0, (int)Math.Round(seconds));
+        int h = totalSec / 3600;
+        int m = (totalSec % 3600) / 60;
+        int s = totalSec % 60;
+        return h > 0 ? $"{h}:{m:D2}:{s:D2}" : $"{m:D2}:{s:D2}";
+    }
+
+    private static string FormatSrtTimestamp(long totalMilliseconds)
+    {
+        if (totalMilliseconds < 0) totalMilliseconds = 0;
+        long h = totalMilliseconds / 3_600_000L;
+        long m = (totalMilliseconds % 3_600_000L) / 60_000L;
+        long s = (totalMilliseconds % 60_000L) / 1000L;
+        long ms = totalMilliseconds % 1000L;
+        return $"{h:D2}:{m:D2}:{s:D2},{ms:D3}";
+    }
+
+    private static string FormatManifestTimestamp(long totalMilliseconds)
+    {
+        if (totalMilliseconds < 0) totalMilliseconds = 0;
+        long h = totalMilliseconds / 3_600_000L;
+        long m = (totalMilliseconds % 3_600_000L) / 60_000L;
+        long s = (totalMilliseconds % 60_000L) / 1000L;
+        long ms = totalMilliseconds % 1000L;
+        return $"{h:D2}:{m:D2}:{s:D2}.{ms:D3}";
+    }
+
+    private static string SanitizeSrtLine(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return string.Empty;
+
+        string arrowSafe = text.Replace("-->", "→", StringComparison.Ordinal);
+        return SanitizeYouTubeText(arrowSafe);
+    }
+
+    private static string FormatHumanBytes(long bytes)
+    {
+        if (bytes >= 1_073_741_824L) return $"{bytes / 1_073_741_824.0:F2} GB";
+        if (bytes >= 1_048_576L) return $"{bytes / 1_048_576.0:F2} MB";
+        if (bytes >= 1024L) return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes} B";
+    }
+
+    private static string CsvEscape(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+        string clean = value.Replace("\r", " ").Replace("\n", " ");
+        if (clean.Contains(',') || clean.Contains('"'))
+        {
+            return "\"" + clean.Replace("\"", "\"\"") + "\"";
+        }
+        return clean;
     }
 }

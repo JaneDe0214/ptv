@@ -307,6 +307,123 @@ public partial class MainWindow : Window
         }
     }
 
+    private void BtnOpenSrt_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.TryOpenSelectedSrtFile(out string err))
+        {
+            MessageBox.Show(this, err, "開啟 SRT 字幕提示", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void BtnOpenCsv_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.TryOpenSelectedCsvManifest(out string err))
+        {
+            MessageBox.Show(this, err, "開啟完整時間軸清單提示", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void BtnImportYouTubeSecret_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var dlg = new OpenFileDialog
+        {
+            Title = "選擇 Google Cloud Console 下載的桌面應用程式 OAuth 金鑰檔 (client_secret_*.json)",
+            Filter = "Google OAuth JSON (*.json)|*.json|所有檔案 (*.*)|*.*",
+            Multiselect = false
+        };
+
+        if (dlg.ShowDialog(this) == true && !string.IsNullOrWhiteSpace(dlg.FileName))
+        {
+            var (ok, msg) = _vm.ImportYouTubeClientSecret(dlg.FileName);
+            MessageBox.Show(this, msg, ok ? "匯入 OAuth 金鑰成功" : "匯入失敗", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+    }
+
+    private async void BtnYouTubeSignIn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        try
+        {
+            var (ok, msg) = await _vm.AuthenticateYouTubeAsync();
+            MessageBox.Show(this, msg, ok ? "YouTube 帳號綁定成功" : "YouTube 授權提示", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"YouTube 授權過程發生例外：{ex.Message}", "授權錯誤", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void BtnYouTubeSignOut_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var confirm = MessageBox.Show(
+            this,
+            "確定要登出目前綁定的 YouTube 帳號嗎？（將清除已加密的登入權杖，但保留 OAuth 用戶端金鑰方便日後重登）",
+            "確認登出 YouTube",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm == MessageBoxResult.Yes)
+        {
+            _vm.SignOutYouTube();
+        }
+    }
+
+    private void BtnYouTubeGuide_Click(object sender, RoutedEventArgs e)
+    {
+        MessageBox.Show(this, MainViewModel.GetYouTubeSetupGuideText(), "YouTube Data API v3 免費設定教學", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void BtnUploadSelectedPart_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var (ok, msg) = _vm.EnqueueSelectedPartUpload();
+        if (!ok)
+        {
+            MessageBox.Show(this, msg, "YouTube 上傳提示", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private void BtnUploadAllParts_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var (cnt, msg) = _vm.EnqueueSelectedJobAllPartsUpload();
+        MessageBox.Show(this, msg, cnt > 0 ? "已加入極速上傳排程" : "YouTube 上傳提示", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private async void BtnPauseYouTubeUpload_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        try
+        {
+            await _vm.PauseYouTubeUploadsAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"暫停上傳失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void BtnOpenYouTubeUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.TryOpenSelectedYouTubeUrl(out string err))
+        {
+            MessageBox.Show(this, err, "開啟影片連結提示", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
     private void TxtSystemLog_TextChanged(object sender, TextChangedEventArgs e)
     {
         TxtSystemLog.ScrollToEnd();

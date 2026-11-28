@@ -23,6 +23,12 @@ public sealed class ThemeChoiceOption
     public string DisplayLabel { get; init; } = string.Empty;
 }
 
+public sealed class KeyLabelOption<T>
+{
+    public T Value { get; init; } = default!;
+    public string DisplayLabel { get; init; } = string.Empty;
+}
+
 public sealed class JobRowViewModel : INotifyPropertyChanged
 {
     public BoxJob Model { get; }
@@ -86,11 +92,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
 {
     private readonly HardwareAcceleratorService _hwService = new();
     private readonly JobQueueManager _queueManager;
+    private readonly YouTubeUploadQueueManager _uploadQueue;
     private int _uiRefreshPending;
+    private int _uploadUiRefreshPending;
     private bool _isOutputFolderUserModified;
     private bool _suppressOutputUserModifiedFlag;
     private bool _isProbingHardware;
     private bool _isQueueControlBusy;
+    private bool _isYouTubeAuthBusy;
     private bool _isClosing;
 
     public IReadOnlyList<QualityPreset> QualityPresets => QualityPreset.AllPresets;
@@ -99,6 +108,31 @@ public sealed class MainViewModel : INotifyPropertyChanged
         new() { Preference = AppThemePreference.System, DisplayLabel = "🖥️ 主題：跟隨裝置" },
         new() { Preference = AppThemePreference.Dark,   DisplayLabel = "🌙 主題：深色模式" },
         new() { Preference = AppThemePreference.Light,  DisplayLabel = "☀️ 主題：淺色模式" }
+    ];
+    public IReadOnlyList<KeyLabelOption<string>> PreviewModeOptions { get; } =
+    [
+        new() { Value = "desc", DisplayLabel = "📑 YouTube 說明導航 (5000字內)" },
+        new() { Value = "full_txt", DisplayLabel = "📄 完整時間軸清單 (零遺漏)" },
+        new() { Value = "srt", DisplayLabel = "📝 SRT 字幕備註預覽 (.srt)" }
+    ];
+    public IReadOnlyList<KeyLabelOption<string>> YouTubePrivacyOptions { get; } =
+    [
+        new() { Value = "private", DisplayLabel = "🔒 私人 (推薦・免費個人專案無限制)" },
+        new() { Value = "unlisted", DisplayLabel = "🔗 不公開 (僅持連結可看)" },
+        new() { Value = "public", DisplayLabel = "🌍 公開" }
+    ];
+    public IReadOnlyList<KeyLabelOption<int>> YouTubeChunkOptions { get; } =
+    [
+        new() { Value = 16, DisplayLabel = "16 MB 分塊 (一般寬頻)" },
+        new() { Value = 32, DisplayLabel = "32 MB 分塊 (中高速寬頻)" },
+        new() { Value = 64, DisplayLabel = "64 MB 分塊 (極速推薦)" },
+        new() { Value = 128, DisplayLabel = "128 MB 分塊 (千兆光纖)" }
+    ];
+    public IReadOnlyList<KeyLabelOption<int>> YouTubeConcurrencyOptions { get; } =
+    [
+        new() { Value = 1, DisplayLabel = "1 卷上傳 (穩定省流)" },
+        new() { Value = 2, DisplayLabel = "2 卷並行 (推薦吃滿頻寬)" },
+        new() { Value = 3, DisplayLabel = "3 卷並行 (千兆滿速)" }
     ];
     public ObservableCollection<EncoderChoiceOption> EncoderOptions { get; } = [];
     public ObservableCollection<JobRowViewModel> JobRows { get; } = [];
@@ -389,13 +423,154 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(SelectedPartSummary));
                 OnPropertyChanged(nameof(SelectedPartDescription));
+                OnPropertyChanged(nameof(SelectedPartPreviewText));
+                OnPropertyChanged(nameof(SelectedPartUploadDetail));
                 OnPropertyChanged(nameof(HasSelectedPart));
+                OnPropertyChanged(nameof(HasSelectedPartSrt));
+                OnPropertyChanged(nameof(HasSelectedPartCsv));
+                NotifyYouTubeCommandStatesChanged();
+            }
+        }
+    }
+
+    private KeyLabelOption<string> _selectedPreviewMode = null!;
+    public KeyLabelOption<string> SelectedPreviewMode
+    {
+        get => _selectedPreviewMode;
+        set
+        {
+            if (_selectedPreviewMode != value && value != null)
+            {
+                _selectedPreviewMode = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(SelectedPartPreviewText));
+            }
+        }
+    }
+
+    private KeyLabelOption<string> _selectedYouTubePrivacy = null!;
+    public KeyLabelOption<string> SelectedYouTubePrivacy
+    {
+        get => _selectedYouTubePrivacy;
+        set
+        {
+            if (_selectedYouTubePrivacy != value && value != null)
+            {
+                _selectedYouTubePrivacy = value;
+                OnPropertyChanged();
+                _queueManager.UpdateSettings(s => s.YouTubePrivacyStatus = value.Value);
+            }
+        }
+    }
+
+    private KeyLabelOption<int> _selectedYouTubeChunk = null!;
+    public KeyLabelOption<int> SelectedYouTubeChunk
+    {
+        get => _selectedYouTubeChunk;
+        set
+        {
+            if (_selectedYouTubeChunk != value && value != null)
+            {
+                _selectedYouTubeChunk = value;
+                OnPropertyChanged();
+                _queueManager.UpdateSettings(s => s.YouTubeUploadChunkMb = value.Value);
+            }
+        }
+    }
+
+    private KeyLabelOption<int> _selectedYouTubeConcurrency = null!;
+    public KeyLabelOption<int> SelectedYouTubeConcurrency
+    {
+        get => _selectedYouTubeConcurrency;
+        set
+        {
+            if (_selectedYouTubeConcurrency != value && value != null)
+            {
+                _selectedYouTubeConcurrency = value;
+                OnPropertyChanged();
+                _queueManager.UpdateSettings(s => s.YouTubeMaxConcurrentUploads = value.Value);
+            }
+        }
+    }
+
+    private bool _youTubeUploadSrtCaption = true;
+    public bool YouTubeUploadSrtCaption
+    {
+        get => _youTubeUploadSrtCaption;
+        set
+        {
+            if (_youTubeUploadSrtCaption != value)
+            {
+                _youTubeUploadSrtCaption = value;
+                OnPropertyChanged();
+                _queueManager.UpdateSettings(s => s.YouTubeUploadSrtCaption = value);
+            }
+        }
+    }
+
+    private bool _autoUploadToYouTube;
+    public bool AutoUploadToYouTube
+    {
+        get => _autoUploadToYouTube;
+        set
+        {
+            if (_autoUploadToYouTube != value)
+            {
+                _autoUploadToYouTube = value;
+                OnPropertyChanged();
+                _queueManager.UpdateSettings(s => s.AutoUploadToYouTubeAfterMerge = value);
             }
         }
     }
 
     public bool HasSelectedJobParts => SelectedJobParts.Count > 0;
     public bool HasSelectedPart => SelectedPart != null;
+    public bool HasSelectedPartSrt => SelectedPart != null && !string.IsNullOrWhiteSpace(SelectedPart.SrtSubtitlePath) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(SelectedPart.SrtSubtitlePath));
+    public bool HasSelectedPartCsv => SelectedPart != null && !string.IsNullOrWhiteSpace(SelectedPart.FullTimelineCsvPath) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(SelectedPart.FullTimelineCsvPath));
+
+    public bool IsYouTubeAuthenticated => _uploadQueue.Service.IsAuthenticated;
+    public bool CanYouTubeSignIn => !_isClosing && !_isYouTubeAuthBusy && _uploadQueue.Service.HasClientCredentials;
+    public bool CanYouTubeSignOut => !_isClosing && !_isYouTubeAuthBusy && _uploadQueue.Service.IsAuthenticated;
+    public bool CanUploadSelectedPart => !_isClosing && _uploadQueue.Service.IsAuthenticated && SelectedJobRow != null && SelectedPart != null && SelectedPart.YouTubeUploadStatus != YouTubeUploadStatus.Uploading && SelectedPart.YouTubeUploadStatus != YouTubeUploadStatus.Completed;
+    public bool CanUploadAllJobParts => !_isClosing && _uploadQueue.Service.IsAuthenticated && SelectedJobRow != null && SelectedJobParts.Any(p => p.YouTubeUploadStatus != YouTubeUploadStatus.Completed);
+    public bool CanPauseYouTubeUploads => !_isClosing && _uploadQueue.IsUploading;
+    public bool CanOpenUploadedYouTubeUrl => SelectedPart != null && !string.IsNullOrWhiteSpace(SelectedPart.YouTubeVideoUrl);
+
+    public string YouTubeAuthStatusText
+    {
+        get
+        {
+            if (_isYouTubeAuthBusy)
+                return "正在開啟瀏覽器等待 Google／YouTube OAuth 2.0 授權確認...";
+            if (_uploadQueue.Service.IsAuthenticated)
+            {
+                string ch = _uploadQueue.Service.ConnectedChannelTitle;
+                return string.IsNullOrWhiteSpace(ch)
+                    ? "✅ 已綁定 Google／YouTube 帳號（DPAPI 加密保存，永久免重登）"
+                    : $"✅ 已綁定 YouTube 頻道：{ch}（DPAPI 加密保存，免重登）";
+            }
+            if (_uploadQueue.Service.HasClientCredentials)
+                return $"🔑 已匯入 Google OAuth 金鑰（{_uploadQueue.Service.ClientIdPreview}），請點擊「登入綁定 YouTube」";
+            return "未綁定 YouTube API（請先點「免費設定教學」取得個人免費 client_secret.json 後匯入）";
+        }
+    }
+
+    public string YouTubeLiveSummary => _uploadQueue.LiveStatusSummary;
+    public double YouTubeUploadProgressPercent => _uploadQueue.OverallProgressPercent;
+
+    public string SelectedPartUploadDetail
+    {
+        get
+        {
+            if (SelectedPart == null)
+                return "請從上方任務佇列選擇已完成的箱子任務，即可一鍵高速續傳至 YouTube（自動帶入標題、5,000 字時間軸目錄、私人隱私權與 SRT CC 字幕）。";
+
+            string status = SelectedPart.UploadStatusDisplay;
+            string urlPart = string.IsNullOrWhiteSpace(SelectedPart.YouTubeVideoUrl) ? string.Empty : $" ｜ 連結：{SelectedPart.YouTubeVideoUrl}";
+            string errPart = string.IsNullOrWhiteSpace(SelectedPart.YouTubeUploadError) ? string.Empty : $" ｜ 備註：{SelectedPart.YouTubeUploadError}";
+            return $"{SelectedPart.DisplayLabel} ｜ 狀態：{status}{urlPart}{errPart}";
+        }
+    }
     public Visibility EmptyQueueVisibility => JobRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
     public bool CanStartQueue =>
@@ -458,12 +633,58 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 : $"{sizeMb:F1} MB";
 
             TimeSpan ts = TimeSpan.FromSeconds(SelectedPart.TotalDurationSeconds);
-            return $"{SelectedPart.DisplayLabel} ｜ 容量：{sizeStr} ｜ 總長：{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2} ｜ 說明：{SelectedPart.DescriptionCharCount} / 5000 字";
+            string extraTag = !string.IsNullOrWhiteSpace(SelectedPart.SrtSubtitlePath) ? " ｜ 已產出 .srt 字幕 + 完整清單" : string.Empty;
+            string ytTag = SelectedPart.YouTubeUploadStatus != YouTubeUploadStatus.NotUploaded ? $" ｜ YT：{SelectedPart.UploadStatusDisplay}" : string.Empty;
+            return $"{SelectedPart.DisplayLabel} ｜ 容量：{sizeStr} ｜ 總長：{(int)ts.TotalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2} ｜ 說明：{SelectedPart.DescriptionCharCount} / 5000 字{extraTag}{ytTag}";
         }
     }
 
     public string SelectedPartDescription =>
         SelectedPart?.YouTubeDescription ?? "（請從上方工作佇列選取已完成的任務以檢視並一鍵複製 YouTube 時間導航目錄）";
+
+    public string SelectedPartPreviewText
+    {
+        get
+        {
+            if (SelectedPart == null)
+                return "（請從上方工作佇列選取已完成的任務以檢視 YouTube 時間導航目錄、完整時間軸檔案清單與 .srt 字幕備註）";
+
+            string mode = SelectedPreviewMode?.Value ?? "desc";
+            if (mode == "desc")
+                return SelectedPartDescription;
+
+            string? path = mode == "srt" ? SelectedPart.SrtSubtitlePath : SelectedPart.FullTimelineTxtPath;
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(path)))
+            {
+                return mode == "srt"
+                    ? "（此歷史分卷尚未產生 .srt 字幕檔；新版封裝的所有箱子皆會自動產生同名 .srt 字幕備註）"
+                    : "（此歷史分卷尚未產生完整時間軸清單；新版封裝的所有箱子皆會自動產生零遺漏 TXT / CSV 清單）";
+            }
+
+            try
+            {
+                string extPath = PortableEnvironment.ToExtendedSyntaxPath(path);
+                long len = new FileInfo(extPath).Length;
+                const int maxPreviewBytes = 256 * 1024;
+                if (len <= maxPreviewBytes)
+                {
+                    return File.ReadAllText(extPath, System.Text.Encoding.UTF8);
+                }
+
+                using var fs = new FileStream(extPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                byte[] buf = new byte[maxPreviewBytes];
+                int read = fs.Read(buf, 0, buf.Length);
+                string partial = System.Text.Encoding.UTF8.GetString(buf, 0, read);
+                int lastNl = partial.LastIndexOf('\n');
+                if (lastNl > 0) partial = partial[..lastNl];
+                return partial + $"\n\n...（檔案總大小 {len / 1024.0:F1} KB，上方僅預覽前段內容；請點擊上方「開啟 SRT」或「完整清單(CSV)」按鈕以檢視全部內容）";
+            }
+            catch (Exception ex)
+            {
+                return $"（無法讀取預覽檔：{ex.Message}）";
+            }
+        }
+    }
 
     private string _systemLogText = string.Empty;
     public string SystemLogText
@@ -487,10 +708,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
         // 預先同步載入持久化設定，防止 InitializeAsync 完成前任何 UI 變更將預設值寫回覆蓋 app_settings.json
         _queueManager.LoadSettings();
 
+        _uploadQueue = new YouTubeUploadQueueManager(_queueManager);
+        _uploadQueue.UploadStateChanged += OnUploadQueueStateChanged;
+        _uploadQueue.LogEmitted += line => OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] {line}");
+
         _queueManager.StateChanged += OnQueueManagerStateChanged;
         _queueManager.LogEmitted += OnLogEmitted;
 
         _selectedThemeOption = ThemeOptions.FirstOrDefault(t => t.Preference == ThemeManager.CurrentPreference) ?? ThemeOptions[0];
+        _selectedPreviewMode = PreviewModeOptions[0];
+        _selectedYouTubePrivacy = YouTubePrivacyOptions[0];
+        _selectedYouTubeChunk = YouTubeChunkOptions[2];       // 64 MB
+        _selectedYouTubeConcurrency = YouTubeConcurrencyOptions[1]; // 2 卷並行
         ThemeManager.EffectiveThemeChanged += OnEffectiveThemeChanged;
 
         EncoderOptions.Add(new EncoderChoiceOption
@@ -529,6 +758,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         _autoResumeOnStartup = _queueManager.Settings.AutoResumeQueueOnStartup;
         _cleanCacheOnComplete = _queueManager.Settings.CleanSegmentCacheAfterMerge;
+        _selectedYouTubePrivacy = YouTubePrivacyOptions.FirstOrDefault(x => x.Value == _queueManager.Settings.YouTubePrivacyStatus) ?? YouTubePrivacyOptions[0];
+        _selectedYouTubeChunk = YouTubeChunkOptions.FirstOrDefault(x => x.Value == _queueManager.Settings.YouTubeUploadChunkMb) ?? YouTubeChunkOptions[2];
+        _selectedYouTubeConcurrency = YouTubeConcurrencyOptions.FirstOrDefault(x => x.Value == _queueManager.Settings.YouTubeMaxConcurrentUploads) ?? YouTubeConcurrencyOptions[1];
+        _youTubeUploadSrtCaption = _queueManager.Settings.YouTubeUploadSrtCaption;
+        _autoUploadToYouTube = _queueManager.Settings.AutoUploadToYouTubeAfterMerge;
         _photoDurationText = Math.Clamp(_queueManager.Settings.DefaultPhotoDurationSeconds, 0.5, 600.0)
             .ToString("0.#", CultureInfo.InvariantCulture);
         _maxPartHoursText = Math.Clamp(_queueManager.Settings.DefaultMaxPartHours, 0.02, 11.91)
@@ -555,6 +789,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         OnPropertyChanged(nameof(AutoResumeOnStartup));
         OnPropertyChanged(nameof(CleanCacheOnComplete));
+        OnPropertyChanged(nameof(SelectedYouTubePrivacy));
+        OnPropertyChanged(nameof(SelectedYouTubeChunk));
+        OnPropertyChanged(nameof(SelectedYouTubeConcurrency));
+        OnPropertyChanged(nameof(YouTubeUploadSrtCaption));
+        OnPropertyChanged(nameof(AutoUploadToYouTube));
+        NotifyYouTubeCommandStatesChanged();
         OnPropertyChanged(nameof(PhotoDurationText));
         OnPropertyChanged(nameof(MaxPartHoursText));
         OnPropertyChanged(nameof(MaxPartGbText));
@@ -905,10 +1145,154 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public bool TryOpenSelectedSrtFile(out string errorMessage) =>
+        TryOpenSidecarFile(SelectedPart?.SrtSubtitlePath, "本 Part 尚未產出 .srt 字幕備註檔。", out errorMessage);
+
+    public bool TryOpenSelectedCsvManifest(out string errorMessage) =>
+        TryOpenSidecarFile(SelectedPart?.FullTimelineCsvPath, "本 Part 尚未產出完整時間軸清單 (.csv)。", out errorMessage);
+
+    public bool TryOpenSelectedYouTubeUrl(out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        string? url = SelectedPart?.YouTubeVideoUrl;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            errorMessage = "本 Part 尚未完成 YouTube 上傳。";
+            return false;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"無法開啟瀏覽器：{ex.Message}";
+            return false;
+        }
+    }
+
+    private static bool TryOpenSidecarFile(string? path, string missingMsg, out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(path)))
+        {
+            errorMessage = missingMsg;
+            return false;
+        }
+
+        try
+        {
+            string clean = PortableEnvironment.StripExtendedPrefix(Path.GetFullPath(PortableEnvironment.ToExtendedSyntaxPath(path)));
+            Process.Start(new ProcessStartInfo { FileName = clean, UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"無法開啟檔案：{ex.Message}";
+            return false;
+        }
+    }
+
+    public (bool Success, string Message) ImportYouTubeClientSecret(string jsonPath)
+    {
+        var res = _uploadQueue.Service.ImportClientSecretJson(jsonPath);
+        if (res.Success)
+        {
+            OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] [YouTube 認證] {res.Message}");
+        }
+        NotifyYouTubeCommandStatesChanged();
+        return res;
+    }
+
+    public async Task<(bool Success, string Message)> AuthenticateYouTubeAsync()
+    {
+        if (_isYouTubeAuthBusy || _isClosing)
+            return (false, "目前正在進行 Google 授權中，請稍候。");
+
+        _isYouTubeAuthBusy = true;
+        NotifyYouTubeCommandStatesChanged();
+        try
+        {
+            return await _uploadQueue.Service.AuthenticateInteractiveAsync(
+                openBrowserAction: null,
+                logCallback: msg => OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] {msg}"));
+        }
+        finally
+        {
+            _isYouTubeAuthBusy = false;
+            NotifyYouTubeCommandStatesChanged();
+        }
+    }
+
+    public void SignOutYouTube()
+    {
+        _uploadQueue.Service.SignOut(keepClientCredentials: true);
+        OnLogEmitted($"[{DateTime.Now:HH:mm:ss}] [YouTube 認證] 已登出目前綁定的 YouTube 帳號（保留 OAuth 用戶端金鑰，隨時可一鍵重新登入）。");
+        NotifyYouTubeCommandStatesChanged();
+    }
+
+    public (bool Enqueued, string Message) EnqueueSelectedPartUpload()
+    {
+        if (SelectedJobRow == null || SelectedPart == null)
+            return (false, "請先選取已完成封裝的任務與 Part！");
+
+        var res = _uploadQueue.EnqueuePartUpload(SelectedJobRow.Model, SelectedPart);
+        NotifyYouTubeCommandStatesChanged();
+        return res;
+    }
+
+    public (int Count, string Message) EnqueueSelectedJobAllPartsUpload()
+    {
+        if (SelectedJobRow == null)
+            return (0, "請先從上方佇列選取要上傳的任務！");
+        if (!_uploadQueue.Service.IsAuthenticated)
+            return (0, "請先匯入 client_secret.json 並點擊「登入綁定 YouTube」！");
+
+        int added = _uploadQueue.EnqueueJobAllParts(SelectedJobRow.Model);
+        NotifyYouTubeCommandStatesChanged();
+        return added > 0
+            ? (added, $"已將「{SelectedJobRow.Title}」的 {added} 卷未上傳影片加入 YouTube 極速續傳佇列！")
+            : (0, "此任務目前沒有尚未上傳的 Part（可能全部已上傳或尚未封裝完成）。");
+    }
+
+    public Task PauseYouTubeUploadsAsync() => _uploadQueue.PauseAllUploadsAsync();
+
+    public static string GetYouTubeSetupGuideText() =>
+        """
+        【YouTube Data API v3 免費個人極速上傳：一次性 3 分鐘設定教學】
+
+        為何需要這一步？
+        Google 規定任何桌面應用程式上傳 YouTube 都必須透過 OAuth 2.0 授權，且每個 Google Cloud 專案享有免費 10,000 units／天配額（完全免費、不需綁信用卡）。使用自己的免費專案可獨享完整配額、不怕與他人共用額度！
+
+        步驟 1：前往 https://console.cloud.google.com/ 建立新專案（例如命名 YT8KBox）。
+        步驟 2：左側選單「API 和服務」→「程式庫」→ 搜尋並啟用「YouTube Data API v3」。
+        步驟 3：左側選單「Google Auth Platform（或 OAuth 同意畫面）」：
+                · 選擇「外部 (External)」→ 填寫應用程式名稱（如 YT8KBox）與您的 Gmail。
+                · 於「測試使用者 (Test users)」新增您自己的 Gmail 帳號。
+        步驟 4：左側選單「憑證 (Credentials)」→「建立憑證」→「OAuth 用戶端 ID」：
+                · 應用程式類型選擇「桌面應用程式 (Desktop app)」。
+                · 建立完成後點擊「下載 JSON」(client_secret_xxx.json)。
+        步驟 5：回到 YT8KBox「☁️ YouTube API 極速上傳」分頁：
+                · 點「🔑 匯入 client_secret.json」選取剛下載的 JSON 檔。
+                · 點「🌐 登入綁定 YouTube」→ 瀏覽器登入 Gmail 並點「繼續／允許」。
+                · 授權 Token 會以 Windows DPAPI 加密保存，之後永久免重複登入！
+
+        💡 實用規格說明：
+        · 隱私權：Google 免費個人未審核專案預設僅允許上傳為「私人 (Private)」，剛好 100% 符合私人典藏箱需求！
+        · 每日免費額度：每部影片 1,600 units ＋ 自動掛載 .srt CC 字幕 400 units ＝ 2,000 units，每天免費可極速傳 5 部（最高 1.25 TB／天），太平洋時間午夜自動重置。
+        · 吃滿頻寬密技：建議保持「64 MB 分塊」＋「2 卷並行上傳」，並支援斷線／重開機 308 精準斷點續傳！
+        """;
+
     public async Task ShutdownGracefullyAsync()
     {
         MarkClosing();
         ThemeManager.EffectiveThemeChanged -= OnEffectiveThemeChanged;
+
+        if (_uploadQueue.IsUploading)
+        {
+            await _uploadQueue.PauseAllUploadsAsync();
+        }
 
         if (_queueManager.IsRunning || _isQueueControlBusy)
         {
@@ -919,6 +1303,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             await _queueManager.SaveQueueStateAsync(throttled: false);
         }
+
+        _uploadQueue.Dispose();
     }
 
     public void SaveImmediateStateOnSessionEnding()
@@ -940,6 +1326,34 @@ public sealed class MainViewModel : INotifyPropertyChanged
         });
     }
 
+    private void OnUploadQueueStateChanged()
+    {
+        if (Interlocked.Exchange(ref _uploadUiRefreshPending, 1) == 1)
+            return;
+
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            Interlocked.Exchange(ref _uploadUiRefreshPending, 0);
+            NotifyYouTubeCommandStatesChanged();
+            OnPropertyChanged(nameof(SelectedPartSummary));
+        });
+    }
+
+    private void NotifyYouTubeCommandStatesChanged()
+    {
+        OnPropertyChanged(nameof(IsYouTubeAuthenticated));
+        OnPropertyChanged(nameof(CanYouTubeSignIn));
+        OnPropertyChanged(nameof(CanYouTubeSignOut));
+        OnPropertyChanged(nameof(CanUploadSelectedPart));
+        OnPropertyChanged(nameof(CanUploadAllJobParts));
+        OnPropertyChanged(nameof(CanPauseYouTubeUploads));
+        OnPropertyChanged(nameof(CanOpenUploadedYouTubeUrl));
+        OnPropertyChanged(nameof(YouTubeAuthStatusText));
+        OnPropertyChanged(nameof(YouTubeLiveSummary));
+        OnPropertyChanged(nameof(YouTubeUploadProgressPercent));
+        OnPropertyChanged(nameof(SelectedPartUploadDetail));
+    }
+
     private void NotifyCommandStatesChanged()
     {
         OnPropertyChanged(nameof(IsQueueRunning));
@@ -954,6 +1368,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(CanRemoveJob));
         OnPropertyChanged(nameof(HasSelectedJobParts));
         OnPropertyChanged(nameof(HasSelectedPart));
+        OnPropertyChanged(nameof(HasSelectedPartSrt));
+        OnPropertyChanged(nameof(HasSelectedPartCsv));
+        NotifyYouTubeCommandStatesChanged();
     }
 
     private void OnLogEmitted(string line)
@@ -1017,8 +1434,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             OnPropertyChanged(nameof(SelectedPartSummary));
             OnPropertyChanged(nameof(SelectedPartDescription));
+            OnPropertyChanged(nameof(SelectedPartPreviewText));
+            OnPropertyChanged(nameof(SelectedPartUploadDetail));
             OnPropertyChanged(nameof(HasSelectedJobParts));
             OnPropertyChanged(nameof(HasSelectedPart));
+            OnPropertyChanged(nameof(HasSelectedPartSrt));
+            OnPropertyChanged(nameof(HasSelectedPartCsv));
+            NotifyYouTubeCommandStatesChanged();
             return;
         }
 
@@ -1034,6 +1456,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         OnPropertyChanged(nameof(HasSelectedJobParts));
         OnPropertyChanged(nameof(HasSelectedPart));
+        OnPropertyChanged(nameof(HasSelectedPartSrt));
+        OnPropertyChanged(nameof(HasSelectedPartCsv));
+        OnPropertyChanged(nameof(SelectedPartPreviewText));
+        NotifyYouTubeCommandStatesChanged();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
