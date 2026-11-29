@@ -241,7 +241,12 @@
                                           Content="重開機後開啟程式時，自動從上次斷點接續未完成的工作佇列"/>
                                 <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
                                           IsChecked="{Binding CleanCacheOnComplete}"
+                                          Margin="0,0,0,8"
                                           Content="分 Part 合併完畢即刻清除已用完暫存切片（大幅節省預留硬碟空間）"/>
+                                <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
+                                          IsChecked="{Binding PauseAfterEachPart}"
+                                          ToolTip="彈性硬碟空間調度模式：每封裝好 1 個 Part 並清除該卷暫存後自動暫停，您可先上傳雲端並刪除本機該 Part 影片釋放空間，再點「繼續」做下一卷（絕不重做已刪 Part）！"
+                                          Content="每完成 1 個 Part 即自動暫停（方便先上傳雲端並刪除此 Part 騰出空間後再繼續）"/>
                             </StackPanel>
                         </Border>
 
@@ -317,6 +322,12 @@
                                     Style="{StaticResource ModernButtonStyle}"
                                     Margin="0,2,6,2"
                                     Click="BtnPauseQueue_Click"/>
+                            <Button Content="📦 提前封裝已轉切片"
+                                    IsEnabled="{Binding CanFlushCompletedSegmentsAsPart}"
+                                    ToolTip="{Binding FlushSegmentsButtonTooltip}"
+                                    Style="{StaticResource ModernButtonStyle}"
+                                    Margin="0,2,6,2"
+                                    Click="BtnFlushSegmentsToPart_Click"/>
                             <Button Content="↑"
                                     ToolTip="調高佇列優先順序"
                                     IsEnabled="{Binding CanMoveUp}"
@@ -516,10 +527,16 @@
                                             Margin="0,2,6,2"
                                             Click="BtnOpenOutput_Click"/>
                                     <Button Content="🎬 播放影片"
-                                            IsEnabled="{Binding HasSelectedPart}"
+                                            IsEnabled="{Binding HasSelectedPartVideoOnDisk}"
+                                            Style="{StaticResource ModernButtonStyle}"
+                                            Margin="0,2,6,2"
+                                            Click="BtnPlayVideo_Click"/>
+                                    <Button Content="🗑️ 刪此 Part 釋放空間"
+                                            IsEnabled="{Binding CanDeleteSelectedPartLocalVideo}"
                                             Style="{StaticResource ModernButtonStyle}"
                                             Margin="0,2,0,2"
-                                            Click="BtnPlayVideo_Click"/>
+                                            ToolTip="確認已上傳雲端後，只刪除本 Part 佔空間的主影片檔（保留 .srt 字幕、說明與清單並鎖定進度，後續點繼續絕不重做！）"
+                                            Click="BtnDeleteLocalPartVideo_Click"/>
                                 </WrapPanel>
 
                                 <!-- 第二列：完整顯示容量 (GB / GiB)、時長、字數與字幕/上傳狀態 -->

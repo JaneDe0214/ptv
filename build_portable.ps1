@@ -1,20 +1,30 @@
 ﻿param(
-    [string]$CertThumbprint = ""
+    [string]$CertThumbprint = "",
+    [string]$OutputDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $projRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$distDir  = Join-Path $projRoot "dist\YT8KBox"
+$distDir  = if ([string]::IsNullOrWhiteSpace($OutputDir)) { Join-Path $projRoot "dist\YT8KBox" } else {
+    if ([System.IO.Path]::IsPathRooted($OutputDir)) { $OutputDir } else { Join-Path $projRoot $OutputDir }
+}
 $toolsDir = Join-Path $distDir "tools"
 
-$runningApp = Get-Process -Name "YT8KBox" -ErrorAction SilentlyContinue
+# 僅檢查目標輸出目錄內是否正在執行 YT8KBox.exe（不干擾其他目錄中的實例，並保護使用者佇列資料不被覆寫）
+$normDistDir = [System.IO.Path]::GetFullPath($distDir).TrimEnd('\')
+$runningApp = Get-Process -Name "YT8KBox" -ErrorAction SilentlyContinue | Where-Object {
+    try {
+        $p = $_.Path
+        $p -and ([System.IO.Path]::GetFullPath((Split-Path -Parent $p)).TrimEnd('\') -ieq $normDistDir)
+    } catch { $true }
+}
 if ($runningApp) {
-    throw "偵測到 YT8KBox.exe 正在執行中，請先關閉程式後再執行打包腳本，以免檔案鎖定！"
+    throw "偵測到目標目錄內的 YT8KBox.exe 正在執行中 ($normDistDir)，請先關閉程式後再執行原地升級打包，以免檔案鎖定！"
 }
 
-# 先預備既有隨附的 ffmpeg.exe / ffprobe.exe 與伴隨 DLL（避免清理 dist\YT8KBox 時把唯一的工具來源刪掉）
+# 先預備既有隨附的 ffmpeg.exe / ffprobe.exe 與伴隨 DLL（避免清理舊執行檔時把唯一的工具來源刪掉）
 $tempToolsBackup = Join-Path $env:TEMP ("yt8k_tools_bak_" + [Guid]::NewGuid().ToString("N").Substring(0,8))
 $existingDistFfmpeg = Join-Path $toolsDir "ffmpeg.exe"
 $existingDistFfprobe = Join-Path $toolsDir "ffprobe.exe"
@@ -27,9 +37,13 @@ if ((Test-Path -LiteralPath $existingDistFfmpeg) -and (Test-Path -LiteralPath $e
 
 $toolsRestored = $false
 try {
-    Write-Host "[1/5] 清理並建立可攜版發佈目錄: $distDir" -ForegroundColor Cyan
+    Write-Host "[1/5] 準備可攜版發佈目錄（自動保留既有 data\\ 與 work_cache\\ 使用者佇列資料）: $distDir" -ForegroundColor Cyan
     if (Test-Path -LiteralPath $distDir) {
-        Remove-Item -LiteralPath $distDir -Recurse -Force
+        Get-ChildItem -LiteralPath $distDir -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -notin @("data", "work_cache")
+        } | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force
+        }
     }
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
     New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
@@ -180,10 +194,10 @@ try {
 - 內建 180+ 全格式解碼：已隨附封裝 libheif / LibRaw / FFmpeg，完整支援 iPhone HEIC/ProRAW、HEVC 10-bit、
   各廠相機 RAW、AVIF、JXL、動態 GIF/WebP/APNG、傳統光碟 .VOB/.DAT、光碟映像檔 .ISO/.IMG/.UDF 免掛載零複製直讀、
   以及 38+ 種手機通話錄音/語音備忘錄/無損音訊（MP3/M4A/WAV/AMR/OPUS/OGG/FLAC/AAC/WMA/CAF 等）極速典藏卡封裝。
-- 自動分 Part、滾動清理暫存、SRT 字幕備註與完整清單：嚴格依照 YouTube 十進位 256 GB (256,000,000,000 Bytes) 與 12 小時上限自動切分 Part，
-  支援「每合併完 1 個 Part 即時驗證並刪除該 Part 已用完的暫存片段」；每卷同步自動產出 5,000 字內 YouTube 說明導航、
-  與影片同名的 .srt 字幕備註檔（VLC / PotPlayer / YouTube CC 字幕直接顯示每張照片、影片與錄音之檔名與拍攝時間）、
-  以及不受 5,000 字限制的完整時間軸清單 (.txt 與 Excel 專用 UTF-8 BOM .csv)。
+- 自動分 Part、彈性空間調度（每 Part 自動暫停／刪檔續作／隨時提前成卷）、SRT 字幕備註與完整清單：嚴格依照 YouTube 十進位 256 GB 與 12 小時上限自動切分 Part，
+  支援「每合併完 1 個 Part 即時刪除該卷暫存切片」與「每完成 1 個 Part 自動暫停」；使用者將完成的 Part 上傳雲端後可安全刪除本機影片檔釋放硬碟空間，
+  再點「繼續」直接接續製作下一卷（絕不重做已刪 Part），亦支援暫停期間手動一鍵「提前封裝已轉切片」與低空間自動提前成卷防死鎖；
+  每卷同步自動產出 5,000 字內 YouTube 說明導航、同名 .srt 字幕備註檔與完整時間軸清單 (.txt 與 Excel 專用 UTF-8 BOM .csv)。
 - 內建 YouTube Data API v3 極速斷點續傳引擎：支援 Google OAuth 2.0 PKCE 一次性授權（Windows DPAPI 加密保存免重複登入）、
   64/128 MB HTTP/2 大區塊串流與多卷並行上傳吃滿光纖頻寬、斷線／重開機 308 精準斷點續傳，自動填寫標題、時間軸說明、
   預設「私人 (Private)」隱私權，並可自動上傳同名 .srt 成為 YouTube CC 字幕備註軌！

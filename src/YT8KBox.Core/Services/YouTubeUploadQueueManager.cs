@@ -46,6 +46,22 @@ public sealed class YouTubeUploadQueueManager : IDisposable
         _jobQueueManager = jobQueueManager;
         _uploadService = uploadService ?? new YouTubeUploadService();
         _jobQueueManager.JobCompleted += OnBoxJobCompleted;
+        _jobQueueManager.RollingPartFinalized += OnRollingPartFinalized;
+    }
+
+    private void OnRollingPartFinalized(BoxJob job, PartResult part)
+    {
+        if (!_jobQueueManager.Settings.AutoUploadToYouTubeAfterMerge)
+            return;
+
+        if (!_uploadService.IsAuthenticated)
+            return;
+
+        var (ok, _) = EnqueuePartUpload(job, part);
+        if (ok)
+        {
+            EmitLog($"🚀 [YouTube 邊做邊傳] {part.DisplayLabel} 已封裝並釋放暫存，立即排入極速上傳佇列！");
+        }
     }
 
     private void OnBoxJobCompleted(BoxJob job)
@@ -403,6 +419,7 @@ public sealed class YouTubeUploadQueueManager : IDisposable
     public void Dispose()
     {
         _jobQueueManager.JobCompleted -= OnBoxJobCompleted;
+        _jobQueueManager.RollingPartFinalized -= OnRollingPartFinalized;
         try { _uploadCts?.Cancel(); } catch { }
         _uploadCts?.Dispose();
         _uploadService.Dispose();

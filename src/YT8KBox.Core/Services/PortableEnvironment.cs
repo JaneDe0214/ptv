@@ -6,6 +6,7 @@ using YT8KBox.Core.Models;
 namespace YT8KBox.Core.Services;
 
 public sealed class LowDiskAutoPauseException(string message) : Exception(message);
+public sealed class PauseAfterPartCompletedException(string message) : Exception(message);
 
 public readonly record struct VolumeSpaceInfo(
     bool IsValid,

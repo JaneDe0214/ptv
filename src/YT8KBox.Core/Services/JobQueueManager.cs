@@ -17,6 +17,7 @@ public sealed class AppPersistedSettings
     public string ThemeMode { get; set; } = "System";
     public bool AutoResumeQueueOnStartup { get; set; } = true;
     public bool CleanSegmentCacheAfterMerge { get; set; } = true;
+    public bool PauseAfterEachPart { get; set; }
     public bool WasManuallyPaused { get; set; }
 
     // YouTube Data API v3 極速上傳偏好設定
@@ -83,6 +84,7 @@ public sealed class JobQueueManager
     public event Action? StateChanged;
     public event Action<string>? LogEmitted;
     public event Action<BoxJob>? JobCompleted;
+    public event Action<BoxJob, PartResult>? RollingPartFinalized;
 
     public void MutateStateUnderLock(Action mutator)
     {
@@ -357,7 +359,8 @@ public sealed class JobQueueManager
         double photoDurationSeconds,
         double? customMaxPartDurationSec = null,
         long? customMaxPartSizeBytes = null,
-        bool cleanCacheOnComplete = true)
+        bool cleanCacheOnComplete = true,
+        bool pauseAfterEachPart = false)
     {
         string cleanSource = PortableEnvironment.NormalizeDirectoryPath(sourceFolder);
         string cleanOutput = PortableEnvironment.NormalizeDirectoryPath(outputFolder);
@@ -376,7 +379,8 @@ public sealed class JobQueueManager
             QualityPresetId = qualityPresetId,
             PreferredEncoderId = string.IsNullOrWhiteSpace(preferredEncoderId) ? "auto" : preferredEncoderId,
             PhotoDurationSeconds = Math.Clamp(photoDurationSeconds, 0.5, 600.0),
-            CleanCacheOnComplete = cleanCacheOnComplete
+            CleanCacheOnComplete = cleanCacheOnComplete,
+            PauseAfterEachPart = pauseAfterEachPart
         };
 
         if (customMaxPartDurationSec.HasValue && double.IsFinite(customMaxPartDurationSec.Value))
@@ -818,6 +822,26 @@ public sealed class JobQueueManager
                 {
                     EmitLog($"任務「{nextJob.Title}」已取消並移除。");
                 }
+                catch (PauseAfterPartCompletedException partPauseEx)
+                {
+                    // 彈性空間調度暫停：剛完成封裝 1 卷 Part 並已刪除其暫存切片，安全暫停佇列讓使用者先上傳雲端並刪檔騰出空間後再按「繼續」
+                    lock (_stateLock)
+                    {
+                        foreach (MediaItem item in nextJob.Items)
+                        {
+                            if (item.Status == SegmentStatus.Processing)
+                                item.Status = SegmentStatus.Pending;
+                        }
+                        RecalculateJobCounters(nextJob);
+                        nextJob.Status = JobStatus.Paused;
+                        nextJob.StatusDetail = partPauseEx.Message;
+                    }
+                    UpdateSettings(s => s.WasManuallyPaused = true);
+                    EmitLog($"⏸ [彈性空間調度] {partPauseEx.Message}");
+                    await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
+                    NotifyStateChanged();
+                    break;
+                }
                 catch (LowDiskAutoPauseException diskEx)
                 {
                     // 磁碟空間低於安全水位時自動安全暫停整個佇列，100% 保住已完成切片不損毀！
@@ -993,11 +1017,16 @@ public sealed class JobQueueManager
         string requestedEnc;
         VideoCodecFamily? lockedFamily;
         bool? locked10BitRequirement;
+        List<int> deletedDeliveredParts = [];
 
         lock (_stateLock)
         {
             VerifyExistingSegmentsOnDisk(job, preset, jobSegmentDir);
             RecalculateJobCounters(job);
+            deletedDeliveredParts = job.Parts
+                .Where(p => p.IsFinalizedAndDelivered && p.LocalVideoDeletedByUser)
+                .Select(p => p.PartNumber)
+                .ToList();
 
             if (job.CompletedItems == 0)
             {
@@ -1020,6 +1049,12 @@ public sealed class JobQueueManager
 
         // 檢查輸出磁碟機與暫存磁碟機是否為 FAT32（單檔上限 4 GiB）或剩餘空間不足
         ValidateOutputDiskBeforeEncode(job, preset, jobSegmentDir);
+
+        if (deletedDeliveredParts.Count > 0)
+        {
+            string delList = string.Join(", ", deletedDeliveredParts.Select(n => $"Part {n:D2}"));
+            EmitLog($"♻️ [彈性空間調度] 偵測到已交付的 {delList} 本機影片已由您移除釋放硬碟空間，系統已鎖定其完成進度，直接接續製作剩餘 Part（絕不重做）！");
+        }
 
         var hwSummary = await _hwService.GetCapabilitiesAsync(forceReprobe: false, ct).ConfigureAwait(false);
         HardwareEncoderInfo encoder = _hwService.SelectBestEncoder(
@@ -1047,15 +1082,19 @@ public sealed class JobQueueManager
 
         var (effectiveMaxPartDur, effectiveMaxPartBytes) = PartSplitterAndChapterService.ComputeEffectivePartLimits(job);
         using var rollingMergeGate = new SemaphoreSlim(1, 1);
+        CancellationTokenSource? activePipelineCts = null;
+        PauseAfterPartCompletedException? pauseAfterPartEx = null;
 
-        async Task TryFlushReadyRollingPartsAsync(CancellationToken token)
+        async Task TryFlushReadyRollingPartsAsync(CancellationToken outerJobToken)
         {
+            if (outerJobToken.IsCancellationRequested || pauseAfterPartEx != null)
+                return;
             if (!rollingMergeGate.Wait(0))
                 return;
 
             try
             {
-                while (!token.IsCancellationRequested)
+                while (!outerJobToken.IsCancellationRequested && pauseAfterPartEx == null)
                 {
                     List<MediaItem>? readyBucket = null;
                     int nextPartNo = 1;
@@ -1063,14 +1102,22 @@ public sealed class JobQueueManager
                     string? collisionTag = null;
                     HashSet<string>? sourcePathsSet = null;
                     HashSet<string>? ownPreviousPaths = null;
+                    bool triggeredByLowDisk = false;
+                    bool hasMoreUnmergedItemsAfterBucket = false;
+                    bool jobPauseAfterEachPart = false;
+
+                    var outVolNow = PortableEnvironment.GetVolumeSpaceInfo(outputFolderSnapshot);
 
                     lock (_stateLock)
                     {
                         if (!job.CleanCacheOnComplete || job.FailedItems > 0 || job.Items.Count < 2)
                             break;
 
+                        jobPauseAfterEachPart = job.PauseAfterEachPart;
+
                         var rollingParts = job.Parts
-                            .Where(p => job.Items.Any(i => i.Index >= p.FirstItemIndex && i.Index <= p.LastItemIndex && i.SegmentCleanedAfterPartMerge))
+                            .Where(p => p.IsFinalizedAndDelivered ||
+                                        job.Items.Any(i => i.Index >= p.FirstItemIndex && i.Index <= p.LastItemIndex && i.SegmentCleanedAfterPartMerge))
                             .ToList();
                         if (job.Parts.Count > 0 && rollingParts.Count == 0)
                             break;
@@ -1110,11 +1157,36 @@ public sealed class JobQueueManager
                             curBytes += itemBytes;
                         }
 
-                        if (!overflowTriggered || bucket.Count == 0)
+                        if (bucket.Count == 0)
+                            break;
+
+                        int lastBucketIdx = bucket[^1].Index;
+                        hasMoreUnmergedItemsAfterBucket = job.Items.Any(i => i.Index > lastBucketIdx && !i.SegmentCleanedAfterPartMerge);
+
+                        // 觸發條件 1：標準達單 Part 時長或容量上限溢位
+                        // 觸發條件 2：勾選「每完成 1 個 Part 自動暫停」且目前連續累積已達 >= 97% 單 Part 上限（不等下一筆巨檔先轉完！）
+                        bool nearFullForPauseMode = jobPauseAfterEachPart &&
+                                                    hasMoreUnmergedItemsAfterBucket &&
+                                                    (curDur >= effectiveMaxPartDur * 0.98 ||
+                                                     PartSplitterAndChapterService.ProjectPartBytes(curBytes, 0) >= (long)(effectiveMaxPartBytes * 0.97));
+
+                        // 觸發條件 3：低空間防死鎖彈性提前成卷 — 若再繼續累積切片將導致剩餘空間不足以執行無損合併，提前封裝為 1 卷 Part 並清暫存！
+                        if (!overflowTriggered && !nearFullForPauseMode && hasMoreUnmergedItemsAfterBucket && outVolNow.IsValid)
+                        {
+                            bool meaningfulBucket = curBytes >= 256L * 1024L * 1024L ||
+                                                    (outVolNow.AvailableFreeBytes < 6L * 1024L * 1024L * 1024L && curBytes >= 32L * 1024L * 1024L);
+                            long mergeHeadroomNeeded = (long)(curBytes * 1.12) + 3L * 1024L * 1024L * 1024L;
+                            if (meaningfulBucket && outVolNow.AvailableFreeBytes <= mergeHeadroomNeeded)
+                            {
+                                triggeredByLowDisk = true;
+                            }
+                        }
+
+                        if (!overflowTriggered && !nearFullForPauseMode && !triggeredByLowDisk)
                             break;
 
                         readyBucket = bucket;
-                        nextPartNo = job.Parts.Count + 1;
+                        nextPartNo = job.Parts.Count > 0 ? job.Parts.Max(p => p.PartNumber) + 1 : 1;
                         hasAnySubfolders = job.Items.Any(x => !string.IsNullOrWhiteSpace(x.FirstLevelSubfolder));
                         collisionTag = job.LockedOutputCollisionTag;
                         if (collisionTag == null)
@@ -1138,6 +1210,13 @@ public sealed class JobQueueManager
                     if (readyBucket == null)
                         break;
 
+                    bool willPauseAfterThisPart = (jobPauseAfterEachPart || triggeredByLowDisk) && hasMoreUnmergedItemsAfterBucket;
+                    if (willPauseAfterThisPart)
+                    {
+                        // 立即停止生產者與其他 GPU 執行緒，避免在封裝本 Part 期間多轉一堆下一卷暫存檔浪費硬碟空間！
+                        try { activePipelineCts?.Cancel(); } catch { }
+                    }
+
                     if (collisionTag == null)
                     {
                         collisionTag = _partAssembler.ResolveOrReuseCollisionTag(
@@ -1157,14 +1236,18 @@ public sealed class JobQueueManager
 
                     var producedParts = await _partAssembler.AssembleRollingPartBucketAsync(
                         job, preset, jobSegmentDir, readyBucket, nextPartNo, collisionTag,
-                        hasAnySubfolders, rollingProgress, token).ConfigureAwait(false);
+                        hasAnySubfolders, rollingProgress, outerJobToken).ConfigureAwait(false);
 
                     if (producedParts.Count == 0)
                         break;
 
-                    // Write-Ahead 斷電安全順序：成品 Part 已原子落地 -> 標記 SegmentCleanedAfterPartMerge 並刷盤保存檢查點 -> 才安全刪除該卷切片暫存！
+                    // Write-Ahead 斷電安全順序：成品 Part 已原子落地 -> 標記 IsFinalizedAndDelivered 與 SegmentCleanedAfterPartMerge 並刷盤保存檢查點 -> 才安全刪除該卷切片暫存！
                     lock (_stateLock)
                     {
+                        foreach (PartResult pp in producedParts)
+                        {
+                            pp.IsFinalizedAndDelivered = true;
+                        }
                         job.Parts.AddRange(producedParts);
                         foreach (MediaItem consumed in readyBucket)
                         {
@@ -1193,13 +1276,38 @@ public sealed class JobQueueManager
                         ? $"{reclaimedBytes / 1_000_000_000.0:F2} GB"
                         : $"{reclaimedBytes / 1_000_000.0:F1} MB";
                     string partNos = string.Join(", ", producedParts.Select(p => $"Part {p.PartNumber:D2}"));
-                    EmitLog($"⚡ [分卷即時釋放] 已完成封裝 {partNos}，並即時清除 {readyBucket.Count} 個已用完切片暫存（立即釋放 {reclaimedLabel} 硬碟空間）！");
+                    EmitLog($"⚡ [分卷即時釋放] 已完成封裝 {partNos}（含 .srt 字幕與完整清單），並即時清除 {readyBucket.Count} 個已用完切片暫存（釋放 {reclaimedLabel}）！");
                     NotifyStateChanged();
+
+                    foreach (PartResult pp in producedParts)
+                    {
+                        try { RollingPartFinalized?.Invoke(job, pp); } catch { }
+                    }
+
+                    if (willPauseAfterThisPart)
+                    {
+                        string reasonPrefix = triggeredByLowDisk
+                            ? $"硬碟剩餘空間吃緊，已提前封裝 {partNos} 並清除暫存（釋放 {reclaimedLabel}）！"
+                            : $"已完成封裝 {partNos} 並清除暫存（釋放 {reclaimedLabel}）！";
+                        pauseAfterPartEx = new PauseAfterPartCompletedException(
+                            $"{reasonPrefix}您現在可先上傳雲端並刪除本機 {partNos} 影片釋放空間，準備好後點擊「▶ 開始 / 繼續」將自動從下一卷接續（絕不重做已刪 Part）。");
+                        break;
+                    }
                 }
             }
             finally
             {
                 rollingMergeGate.Release();
+            }
+        }
+
+        if (pendingItems.Count == 0 && job.CleanCacheOnComplete && job.PauseAfterEachPart && job.FailedItems == 0)
+        {
+            // 若前次暫停前已預先轉好足以跨越多卷的切片，續作時仍嚴格遵守「每完成 1 個 Part 自動暫停」逐卷封裝與釋放空間！
+            await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
+            if (pauseAfterPartEx != null)
+            {
+                ExceptionDispatchInfo.Capture(pauseAfterPartEx).Throw();
             }
         }
 
@@ -1248,6 +1356,7 @@ public sealed class JobQueueManager
                                   preset.Fps % photoUnitFrames == 0;
 
             using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            activePipelineCts = pipelineCts;
             CancellationToken pipelineToken = pipelineCts.Token;
 
             var channel = Channel.CreateBounded<PreparedMediaWorkItem>(new BoundedChannelOptions(channelCapacity)
@@ -1360,7 +1469,7 @@ public sealed class JobQueueManager
                 await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
                 if (job.CleanCacheOnComplete)
                 {
-                    await TryFlushReadyRollingPartsAsync(pipelineToken).ConfigureAwait(false);
+                    await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
                 }
             }
 
@@ -1516,7 +1625,7 @@ public sealed class JobQueueManager
                                                 await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
                                                 if (job.CleanCacheOnComplete)
                                                 {
-                                                    await TryFlushReadyRollingPartsAsync(pipelineToken).ConfigureAwait(false);
+                                                    await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
                                                 }
                                             }
                                             else
@@ -1614,18 +1723,28 @@ public sealed class JobQueueManager
                 }
                 catch
                 {
-                    // 例外優先權仲裁：1. 外部取消 (Pause/Remove) 優先 -> 2. 磁碟空間不足保護優先 -> 3. 其他例外
+                    // 例外優先權仲裁：1. 外部取消 (Pause/Remove) -> 2. 磁碟空間不足保護 -> 3. 每 Part 自動暫停 -> 4. 其他例外
                     ct.ThrowIfCancellationRequested();
                     var lowDiskEx = allPipelineTasks.Exception?.Flatten().InnerExceptions.OfType<LowDiskAutoPauseException>().FirstOrDefault();
                     if (lowDiskEx != null)
                     {
                         ExceptionDispatchInfo.Capture(lowDiskEx).Throw();
                     }
+                    if (pauseAfterPartEx != null)
+                    {
+                        ExceptionDispatchInfo.Capture(pauseAfterPartEx).Throw();
+                    }
                     throw;
+                }
+
+                if (pauseAfterPartEx != null)
+                {
+                    ExceptionDispatchInfo.Capture(pauseAfterPartEx).Throw();
                 }
             }
             finally
             {
+                activePipelineCts = null;
                 while (channel.Reader.TryRead(out var leftover))
                 {
                     SegmentTranscoderService.SafeDeleteFile(leftover.PreRenderedCanvasPath);
@@ -1714,6 +1833,7 @@ public sealed class JobQueueManager
                 // 最終多 Part 合併期間：採 Write-Ahead 斷電安全順序，先將成品 Part 與清理旗標刷盤存檔，再立即刪除本卷已用完的切片暫存！
                 lock (_stateLock)
                 {
+                    finalizedPart.IsFinalizedAndDelivered = true;
                     if (!job.Parts.Any(p => p.PartNumber == finalizedPart.PartNumber))
                     {
                         job.Parts.Add(finalizedPart);
@@ -2147,7 +2267,9 @@ public sealed class JobQueueManager
 
     private static void VerifyExistingSegmentsOnDisk(BoxJob job, QualityPreset preset, string jobSegmentDir)
     {
-        // 驗證滾動合併已完成之 Part 成品檔是否仍存在於磁碟；若已被使用者手動刪除則自動回退對應項目重製
+        // 驗證滾動合併已完成之 Part 成品檔：
+        // 關鍵支援「上傳雲端後刪除本機 Part 影片釋放硬碟空間再續作」：
+        // 凡已標記 IsFinalizedAndDelivered 或已透過分卷合併清除暫存切片的 Part，即使使用者已將本機 .mp4 刪除騰出空間，仍鎖定進度絕不重轉！
         var validRollingPartIndices = new HashSet<int>();
         if (job.Parts.Count > 0)
         {
@@ -2157,8 +2279,22 @@ public sealed class JobQueueManager
                 bool partExists = !string.IsNullOrWhiteSpace(pr.VideoOutputPath) &&
                                   File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.VideoOutputPath)) &&
                                   new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(pr.VideoOutputPath)).Length > SegmentTranscoderService.MinValidSegmentBytes;
-                if (partExists)
+                bool hasCleanedSegmentsForPart = pr.FileSizeBytes > 0 &&
+                                                 job.Items.Any(i => i.Index >= pr.FirstItemIndex && i.Index <= pr.LastItemIndex && i.SegmentCleanedAfterPartMerge);
+                bool isDeliveredPart = pr.IsFinalizedAndDelivered || pr.LocalVideoDeletedByUser || hasCleanedSegmentsForPart;
+
+                if (partExists || isDeliveredPart)
                 {
+                    if (isDeliveredPart)
+                    {
+                        pr.IsFinalizedAndDelivered = true;
+                        if (!partExists)
+                        {
+                            pr.LocalVideoDeletedByUser = true;
+                            pr.LocalVideoDeletedAt ??= DateTime.Now;
+                        }
+                    }
+
                     keptParts.Add(pr);
                     for (int idx = pr.FirstItemIndex; idx <= pr.LastItemIndex; idx++)
                     {
@@ -2197,6 +2333,301 @@ public sealed class JobQueueManager
                     item.EncodedSizeBytes = fi.Length;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// 查詢指定任務目前有多少筆已連續轉碼完成但尚未合併封裝的切片（供「手動立即封裝為一卷 Part 並清暫存」按鈕顯示與判斷）
+    /// </summary>
+    public (int SegmentCount, long TotalBytes) GetFlushableUnmergedSegmentsInfo(string jobId)
+    {
+        lock (_stateLock)
+        {
+            BoxJob? job = _jobs.FirstOrDefault(j => j.JobId == jobId);
+            if (job == null || job.Items.Count == 0 || job.Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
+                return (0, 0);
+
+            var deliveredParts = job.Parts
+                .Where(p => p.IsFinalizedAndDelivered ||
+                            job.Items.Any(i => i.Index >= p.FirstItemIndex && i.Index <= p.LastItemIndex && i.SegmentCleanedAfterPartMerge))
+                .ToList();
+            int nextStartIdx = deliveredParts.Count > 0 ? deliveredParts.Max(p => p.LastItemIndex) + 1 : 0;
+
+            int count = 0;
+            long bytes = 0;
+            for (int idx = nextStartIdx; idx < job.Items.Count; idx++)
+            {
+                MediaItem cur = job.Items[idx];
+                if (cur.Status != SegmentStatus.Completed)
+                    break;
+                if (cur.SegmentCleanedAfterPartMerge)
+                    continue;
+                count++;
+                bytes += Math.Max(512L, cur.EncodedSizeBytes);
+            }
+            return (count, bytes);
+        }
+    }
+
+    /// <summary>
+    /// 彈性空間調度（隨時手動提前成卷）：
+    /// 在任務暫停期間，立即將目前已連續轉碼完成的暫存切片無損合併成一個完整 Part（含 .srt 字幕、YouTube 說明導航與完整清單），
+    /// 寫入檢查點鎖定進度並立刻刪除這些已用完的暫存切片釋放空間，讓使用者可馬上上傳雲端並刪檔騰出空間後點「繼續」！
+    /// </summary>
+    public async Task<(bool Success, string Message, List<PartResult> CreatedParts)> FlushCompletedSegmentsToPartNowAsync(
+        string jobId,
+        CancellationToken ct = default)
+    {
+        await _controlGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            BoxJob? job;
+            QualityPreset preset;
+            List<MediaItem> readyBucket = [];
+            int nextPartNo = 1;
+            bool hasAnySubfolders = false;
+            string? collisionTag = null;
+            HashSet<string>? sourcePathsSet = null;
+            HashSet<string>? ownPreviousPaths = null;
+
+            lock (_stateLock)
+            {
+                job = _jobs.FirstOrDefault(j => j.JobId == jobId);
+                if (job == null)
+                    return (false, "找不到指定的任務。", []);
+                if (job.Status is JobStatus.Scanning or JobStatus.Processing or JobStatus.Merging)
+                    return (false, "請先點擊「⏸ 暫停」後，再手動提前封裝目前已轉好的切片。", []);
+
+                preset = QualityPreset.GetByIdOrDefault(job.QualityPresetId);
+            }
+
+            string jobSegmentDir = PortableEnvironment.ResolveJobSegmentCacheDirectory(job);
+
+            lock (_stateLock)
+            {
+                VerifyExistingSegmentsOnDisk(job, preset, jobSegmentDir);
+                RecalculateJobCounters(job);
+
+                var deliveredParts = job.Parts
+                    .Where(p => p.IsFinalizedAndDelivered ||
+                                job.Items.Any(i => i.Index >= p.FirstItemIndex && i.Index <= p.LastItemIndex && i.SegmentCleanedAfterPartMerge))
+                    .ToList();
+                int nextStartIdx = deliveredParts.Count > 0 ? deliveredParts.Max(p => p.LastItemIndex) + 1 : 0;
+
+                for (int idx = nextStartIdx; idx < job.Items.Count; idx++)
+                {
+                    MediaItem cur = job.Items[idx];
+                    if (cur.Status != SegmentStatus.Completed)
+                        break;
+                    if (cur.SegmentCleanedAfterPartMerge)
+                        continue;
+                    readyBucket.Add(cur);
+                }
+
+                if (readyBucket.Count == 0)
+                    return (false, "目前沒有可提前封裝的連續已完成切片。", []);
+
+                nextPartNo = job.Parts.Count > 0 ? job.Parts.Max(p => p.PartNumber) + 1 : 1;
+                hasAnySubfolders = job.Items.Any(x => !string.IsNullOrWhiteSpace(x.FirstLevelSubfolder));
+                collisionTag = job.LockedOutputCollisionTag;
+                if (collisionTag == null)
+                {
+                    sourcePathsSet = new HashSet<string>(
+                        job.Items.Select(i =>
+                            PortableEnvironment.StripExtendedPrefix(
+                                Path.GetFullPath(PortableEnvironment.ToExtendedSyntaxPath(i.IsInsideContainer ? i.ContainerSourcePath : i.FullPath)))),
+                        StringComparer.OrdinalIgnoreCase);
+                    ownPreviousPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (PartResult op in job.Parts)
+                    {
+                        if (!string.IsNullOrWhiteSpace(op.VideoOutputPath))
+                            ownPreviousPaths.Add(PortableEnvironment.StripExtendedPrefix(Path.GetFullPath(PortableEnvironment.ToExtendedSyntaxPath(op.VideoOutputPath))));
+                        if (!string.IsNullOrWhiteSpace(op.DescriptionOutputPath))
+                            ownPreviousPaths.Add(PortableEnvironment.StripExtendedPrefix(Path.GetFullPath(PortableEnvironment.ToExtendedSyntaxPath(op.DescriptionOutputPath))));
+                    }
+                }
+            }
+
+            if (collisionTag == null)
+            {
+                collisionTag = _partAssembler.ResolveOrReuseCollisionTag(
+                    job, preset, expectedMinParts: Math.Max(2, nextPartNo + 1),
+                    sourcePathsSet!, ownPreviousPaths!);
+                lock (_stateLock)
+                {
+                    job.LockedOutputCollisionTag ??= collisionTag;
+                    collisionTag = job.LockedOutputCollisionTag;
+                }
+            }
+
+            var progress = new Progress<(int CurrentPart, int TotalParts, string Message)>(p =>
+            {
+                lock (_stateLock) { job.StatusDetail = p.Message; }
+                NotifyStateChanged();
+            });
+
+            var producedParts = await _partAssembler.AssembleRollingPartBucketAsync(
+                job, preset, jobSegmentDir, readyBucket, nextPartNo, collisionTag,
+                hasAnySubfolders, progress, ct).ConfigureAwait(false);
+
+            if (producedParts.Count == 0)
+                return (false, "封裝未產生任何 Part 檔案。", []);
+
+            bool allItemsNowDelivered;
+            lock (_stateLock)
+            {
+                foreach (PartResult pp in producedParts)
+                    pp.IsFinalizedAndDelivered = true;
+                job.Parts.AddRange(producedParts);
+                foreach (MediaItem consumed in readyBucket)
+                    consumed.SegmentCleanedAfterPartMerge = true;
+
+                RecalculateJobCounters(job);
+                allItemsNowDelivered = job.FailedItems == 0 &&
+                                       job.Items.All(i => i.Status == SegmentStatus.Completed && i.SegmentCleanedAfterPartMerge);
+            }
+
+            await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
+
+            long reclaimedBytes = 0;
+            foreach (MediaItem consumed in readyBucket)
+            {
+                string segPath = Path.Combine(jobSegmentDir, consumed.SegmentFileName);
+                try
+                {
+                    string extSeg = PortableEnvironment.ToExtendedSyntaxPath(segPath);
+                    if (File.Exists(extSeg))
+                        reclaimedBytes += new FileInfo(extSeg).Length;
+                }
+                catch { }
+                SegmentTranscoderService.SafeDeleteFile(segPath);
+            }
+
+            if (allItemsNowDelivered)
+            {
+                // 若剛才手動封裝的正好是最後一批項目，自動完成總集數同步並結案！
+                var harmonized = await _partAssembler.AssembleAllPartsAsync(job, preset, jobSegmentDir, progress, ct).ConfigureAwait(false);
+                if (job.CleanCacheOnComplete)
+                    DeleteJobCacheDirectories(job);
+
+                lock (_stateLock)
+                {
+                    job.Parts = harmonized;
+                    job.Status = JobStatus.Completed;
+                    job.CompletedAt = DateTime.Now;
+                    job.StatusDetail = $"已完成！共輸出 {job.Parts.Count} 個箱子影片、.srt 字幕備註與完整時間軸清單";
+                }
+                await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
+                NotifyStateChanged();
+                try { JobCompleted?.Invoke(job); } catch { }
+            }
+            else
+            {
+                string freedLabel = reclaimedBytes >= 1_000_000_000L
+                    ? $"{reclaimedBytes / 1_000_000_000.0:F2} GB"
+                    : $"{reclaimedBytes / 1_000_000.0:F1} MB";
+                string partNames = string.Join(", ", producedParts.Select(p => $"Part {p.PartNumber:D2}"));
+                lock (_stateLock)
+                {
+                    job.Status = JobStatus.Paused;
+                    job.StatusDetail = $"已提前封裝 {partNames} 並釋放 {freedLabel} 暫存！上傳雲端並可安全刪除本機 {partNames} 後點擊「▶ 開始 / 繼續」製作下一卷。";
+                }
+                await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
+                NotifyStateChanged();
+            }
+
+            foreach (PartResult pp in producedParts)
+            {
+                try { RollingPartFinalized?.Invoke(job, pp); } catch { }
+            }
+
+            string reclaimedTxt = reclaimedBytes >= 1_000_000_000L
+                ? $"{reclaimedBytes / 1_000_000_000.0:F2} GB"
+                : $"{reclaimedBytes / 1_000_000.0:F1} MB";
+            string createdLabels = string.Join(", ", producedParts.Select(p => $"Part {p.PartNumber:D2}"));
+            string msg = $"已立即將 {readyBucket.Count} 筆已完成切片無損封裝為 {createdLabels}（含 .srt 與完整清單），並立刻刪除暫存釋放 {reclaimedTxt} 空間！";
+            EmitLog($"📦 [手動提前成卷] {msg}");
+            return (true, msg, producedParts);
+        }
+        finally
+        {
+            _controlGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 彈性空間釋放：使用者將某一卷 Part 上傳雲端後，一鍵安全刪除該 Part 的本機大型影片檔（保留 .srt 字幕、YouTube 說明導航與完整清單），
+    /// 並永久鎖定該卷交付進度，後續點擊「▶ 開始 / 繼續」將自動略過此卷直接接續製作下一卷！
+    /// </summary>
+    public async Task<(bool Success, string Message, long ReclaimedBytes)> DeleteLocalPartVideoKeepRecordsAsync(
+        string jobId,
+        int partNumber,
+        CancellationToken ct = default)
+    {
+        await _controlGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            BoxJob? job;
+            PartResult? part;
+            string videoPath;
+
+            lock (_stateLock)
+            {
+                job = _jobs.FirstOrDefault(j => j.JobId == jobId);
+                part = job?.Parts.FirstOrDefault(p => p.PartNumber == partNumber);
+                if (job == null || part == null)
+                    return (false, "找不到指定的任務或分卷 Part。", 0);
+                if (part.YouTubeUploadStatus == YouTubeUploadStatus.Uploading)
+                    return (false, "此 Part 正在透過 YouTube API 上傳中，請先暫停或等上傳完成後再刪除本機影片。", 0);
+
+                videoPath = part.VideoOutputPath;
+            }
+
+            long freedBytes = 0;
+            if (!string.IsNullOrWhiteSpace(videoPath))
+            {
+                string extVid = PortableEnvironment.ToExtendedSyntaxPath(videoPath);
+                if (File.Exists(extVid))
+                {
+                    try { freedBytes = new FileInfo(extVid).Length; } catch { }
+                    File.Delete(extVid);
+                }
+            }
+
+            lock (_stateLock)
+            {
+                part.IsFinalizedAndDelivered = true;
+                part.LocalVideoDeletedByUser = true;
+                part.LocalVideoDeletedAt = DateTime.Now;
+                // 同步確保此卷對應的 MediaItem 皆鎖定為已合併清理，杜絕任何重轉可能
+                foreach (MediaItem item in job.Items)
+                {
+                    if (item.Index >= part.FirstItemIndex && item.Index <= part.LastItemIndex && item.Status == SegmentStatus.Completed)
+                    {
+                        item.SegmentCleanedAfterPartMerge = true;
+                    }
+                }
+            }
+
+            await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
+            NotifyStateChanged();
+
+            string freedLabel = freedBytes >= 1_000_000_000L
+                ? $"{freedBytes / 1_000_000_000.0:F2} GB"
+                : $"{freedBytes / 1_000_000.0:F1} MB";
+            string msg = freedBytes > 0
+                ? $"已刪除 Part {partNumber:D2} 本機影片（立即釋放 {freedLabel} 硬碟空間），已保留 .srt 字幕、說明導航與完整清單並鎖定進度；點擊「▶ 開始 / 繼續」將直接接續下一卷！"
+                : $"Part {partNumber:D2} 本機影片已不存在，已確認鎖定進度並保留字幕與清單。";
+            EmitLog($"🗑️ [空間釋放] {msg}");
+            return (true, msg, freedBytes);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"刪除本機影片失敗（請確認沒有播放器正在開啟該檔案）：{ex.Message}", 0);
+        }
+        finally
+        {
+            _controlGate.Release();
         }
     }
 

@@ -181,6 +181,63 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void BtnFlushSegmentsToPart_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        try
+        {
+            var (ok, msg) = await _vm.FlushSelectedJobSegmentsAsPartNowAsync();
+            MessageBox.Show(this, msg, ok ? "提前封裝完成並已釋放暫存" : "提前封裝提示", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"提前封裝已轉切片失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void BtnDeleteLocalPartVideo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var part = _vm.SelectedPart;
+        if (part == null)
+            return;
+
+        string sizeStr = part.FileSizeBytes >= 1_000_000_000L
+            ? $"{part.FileSizeBytes / 1_000_000_000.0:F2} GB"
+            : $"{part.FileSizeBytes / 1_000_000.0:F1} MB";
+        string uploadNote = part.YouTubeUploadStatus == Core.Models.YouTubeUploadStatus.Completed
+            ? $"✅ 本卷已透過 YouTube API 上傳完成 ({part.YouTubeVideoUrl})。"
+            : "⚠️ 請務必確認您已手動將此 Part 影片上傳至雲端或備份完成！";
+
+        var confirm = MessageBox.Show(
+            this,
+            $"確定要刪除本機 {part.DisplayLabel} 的主影片檔以立即釋放約 {sizeStr} 硬碟空間嗎？\n\n" +
+            $"目標檔案：{part.VideoOutputPath}\n" +
+            $"{uploadNote}\n\n" +
+            "· 系統只會刪除佔空間的主影片檔，並完整保留 .srt 字幕、YouTube 說明導航與完整時間軸清單。\n" +
+            "· 本卷進度將永久鎖定，之後點擊「▶ 開始 / 繼續」會直接從下一卷接續製作，絕不重做本卷！",
+            "確認釋放單卷本機影片空間",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes)
+            return;
+
+        try
+        {
+            var (ok, msg) = await _vm.DeleteSelectedPartLocalVideoAsync();
+            MessageBox.Show(this, msg, ok ? "已釋放空間並鎖定進度" : "釋放空間提示", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"釋放空間失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private void BtnMoveUp_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobUp();
     private void BtnMoveDown_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobDown();
 

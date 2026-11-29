@@ -32,6 +32,12 @@ public sealed class PartResult
     public string YouTubeDescription { get; set; } = string.Empty;
     public int DescriptionCharCount => YouTubeDescription?.Length ?? 0;
 
+    // 彈性空間調度狀態：一旦某卷 Part 無損封裝驗證完成，即永久標記為已交付；
+    // 使用者將該卷上傳雲端並刪除本機影片檔釋放硬碟空間後，點擊「繼續」將直接接續下一卷，絕不重轉已刪除的 Part！
+    public bool IsFinalizedAndDelivered { get; set; }
+    public bool LocalVideoDeletedByUser { get; set; }
+    public DateTime? LocalVideoDeletedAt { get; set; }
+
     // YouTube Data API v3 極速斷點續傳狀態（持久化於 queue_state.json，支援跨開機斷點續傳）
     public YouTubeUploadStatus YouTubeUploadStatus { get; set; } = YouTubeUploadStatus.NotUploaded;
     public string YouTubeUploadSessionUri { get; set; } = string.Empty;
@@ -43,7 +49,14 @@ public sealed class PartResult
     public string? YouTubeUploadError { get; set; }
     public DateTime? YouTubeUploadedAt { get; set; }
 
-    public string DisplayLabel => TotalParts > 1 ? $"Part {PartNumber} / {TotalParts}" : "單卷完整箱 (Part 1)";
+    public string DisplayLabel
+    {
+        get
+        {
+            string baseLabel = TotalParts > 1 ? $"Part {PartNumber} / {TotalParts}" : "單卷完整箱 (Part 1)";
+            return LocalVideoDeletedByUser ? $"{baseLabel} [已釋放本機檔]" : baseLabel;
+        }
+    }
 
     public string UploadStatusDisplay => YouTubeUploadStatus switch
     {
@@ -146,6 +159,12 @@ public sealed class BoxJob
     public long MaxPartSizeBytes { get; set; } = DefaultMaxPartBytes;
 
     public bool CleanCacheOnComplete { get; set; } = true;
+
+    /// <summary>
+    /// 彈性空間調度模式：每完成封裝 1 個 Part 並刪除其暫存切片後即刻自動暫停，
+    /// 方便使用者先將該 Part 上傳雲端並刪除本機檔案釋放硬碟空間，再點擊「繼續」製作下一卷！
+    /// </summary>
+    public bool PauseAfterEachPart { get; set; }
 
     public JobStatus Status { get; set; } = JobStatus.Pending;
     public string StatusDetail { get; set; } = "等待排程中";

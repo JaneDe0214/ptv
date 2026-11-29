@@ -17,6 +17,7 @@ string sampleSaFolder = @"C:\Users\yidel\Pictures\SA";
 bool onlyStage12 = args.Contains("--stage12", StringComparer.OrdinalIgnoreCase);
 bool onlyStage13 = args.Contains("--stage13", StringComparer.OrdinalIgnoreCase);
 bool onlyStage14 = args.Contains("--stage14", StringComparer.OrdinalIgnoreCase);
+bool onlyStage15 = args.Contains("--stage15", StringComparer.OrdinalIgnoreCase);
 string verifyWorkRoot = Path.Combine(Path.GetTempPath(), $"YT8KBox_DeepAudit_{DateTime.Now:yyyyMMdd_HHmmss}");
 Directory.CreateDirectory(verifyWorkRoot);
 
@@ -47,7 +48,7 @@ try
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
     Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
-    if (!onlyStage12 && !onlyStage13 && !onlyStage14)
+    if (!onlyStage12 && !onlyStage13 && !onlyStage14 && !onlyStage15)
     {
     bool hasRealSaFolder = Directory.Exists(sampleSaFolder) &&
                            Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).Length > 0 &&
@@ -615,7 +616,7 @@ try
     // =========================================================================
     // [階段 12/14] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
     // =========================================================================
-    if (!onlyStage13 && !onlyStage14)
+    if (!onlyStage13 && !onlyStage14 && !onlyStage15)
     {
     Console.WriteLine("\n[階段 12/14] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
     if (bestEnc.Vendor == GpuVendor.Intel)
@@ -802,7 +803,7 @@ try
     Assert(psnrAvg >= 43.0, $"8K 10-bit 客觀保真度 PSNR ({psnrAvg:F2} dB) 低於最高保真門檻 43.0 dB！");
     }
 
-    if (!onlyStage14)
+    if (!onlyStage14 && !onlyStage15)
     {
     // =========================================================================
     // [階段 13/14] 光碟 .VOB / .ISO 零複製直讀、各式通話錄音/語音檔極速典藏卡片、垃圾檔防誤抓、民國年排序與「分 Part 滾動合併即時釋放暫存」實測
@@ -996,14 +997,23 @@ try
     Console.WriteLine($"  -> 光碟 VOB / ISO-9660+Joliet 零複製 / 6 筆通話錄音極速封裝 / 分 Part 滾動合併 ({s13Job.Parts.Count} Parts) + SRT/TXT/CSV 與即時暫存清理 100% 通過！");
     }
 
+    if (!onlyStage15)
+    {
     // =========================================================================
-    // [階段 14/14] 250 筆巨量零遺漏 SRT／TXT／CSV 驗證 + 真實本機 HTTP YouTube Data API v3 極速斷點續傳（OAuth PKCE / DPAPI / 401 權杖續期 / 503 斷線 308 續傳 / multipart SRT 字幕 / SHA-256 位元一致）
+    // [階段 14/15] 250 筆巨量零遺漏 SRT／TXT／CSV 驗證 + 真實本機 HTTP YouTube Data API v3 極速斷點續傳（OAuth PKCE / DPAPI / 401 權杖續期 / 503 斷線 308 續傳 / multipart SRT 字幕 / SHA-256 位元一致）
     // =========================================================================
-    Console.WriteLine("\n[階段 14/14] 實測 250 筆零遺漏 SRT／完整時間軸清單與真實本機 HTTP YouTube Data API v3 極速斷點續傳協定...");
+    Console.WriteLine("\n[階段 14/15] 實測 250 筆零遺漏 SRT／完整時間軸清單與真實本機 HTTP YouTube Data API v3 極速斷點續傳協定...");
     await RunStage14SrtAndYouTubeApiProtocolTestAsync(verifyWorkRoot);
+    }
+
+    // =========================================================================
+    // [階段 15/15] 彈性空間調度實測：每 Part 自動暫停 -> 清除暫存 -> 刪本機 Part01 釋放空間 -> 跨重啟續作 Part02（絕不重做 Part01）-> 檔案總管手動刪 Part02 -> 完卷 Part03 + 手動「提前封裝已轉切片」
+    // =========================================================================
+    Console.WriteLine("\n[階段 15/15] 實測每 Part 自動暫停、刪除已上傳 Part 釋放空間後續作（絕不重轉）與手動提前成卷...");
+    await RunStage15FlexibleSpaceResumeTestAsync(verifyWorkRoot, hwService);
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 14 階段全方位深度除錯、光碟/ISO/錄音、SRT/完整清單、YouTube API 極速續傳與客觀 PSNR 保真驗證 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 15 階段全方位除錯、光碟/ISO/錄音、SRT/完整清單、YouTube API 與彈性空間調度實測 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally
@@ -1443,6 +1453,180 @@ static async Task RunStage14SrtAndYouTubeApiProtocolTestAsync(string workRoot)
     Assert(resumedSha256 == expectedSha256, "跨暫停 308 斷點續傳後檔案 SHA-256 必須 100% 位元一致！");
 
     Console.WriteLine($"  -> YouTube Data API v3 實機 HTTP 協定測試 100% 通過（DPAPI 加密 + PKCE S256 + 401 自動續期 + 503/308 斷點恢復 + 跨暫停續傳 + 無 BOM SRT CC 字幕 + SHA-256 位元一致）！");
+}
+
+static async Task RunStage15FlexibleSpaceResumeTestAsync(string workRoot, HardwareAcceleratorService hwService)
+{
+    // 確保獨立乾淨的佇列狀態檔，不汙染其他測試
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+
+    string s15In = Path.Combine(workRoot, "Stage15_FlexIn");
+    string s15Out = Path.Combine(workRoot, "Stage15_FlexOut");
+    Directory.CreateDirectory(s15In);
+    Directory.CreateDirectory(s15Out);
+
+    // 產生 9 張高解析度真實照片（每張 1.5s，設單 Part 上限 4.2s -> 必然分為 3 個 Part）
+    DateTime baseDt = new(2025, 1, 10, 10, 0, 0);
+    for (int i = 0; i < 9; i++)
+    {
+        string pPath = Path.Combine(s15In, $"IMG_{baseDt.AddMinutes(i):yyyyMMdd_HHmmss}_{i + 1:D2}.jpg");
+        using var img = new MagickImage($"xc:hsl({(i * 40) % 360},72%,48%)", 1920, 1080);
+        img.Format = MagickFormat.Jpg;
+        img.Quality = 92;
+        img.Write(pPath);
+    }
+
+    // -------------------------------------------------------------------------
+    // 15A：每完成 1 個 Part 即刻清暫存並自動暫停 -> 刪 Part01 -> 模擬重開機續作 Part02 -> 總管手動刪 Part02 -> 完卷 Part03
+    // -------------------------------------------------------------------------
+    var q1 = new JobQueueManager(hwService);
+    var job1 = q1.EnqueueNewJob(
+        sourceFolder: s15In,
+        outputFolder: s15Out,
+        qualityPresetId: "1080p60_8bit_mp4",
+        preferredEncoderId: "auto",
+        photoDurationSeconds: 1.5,
+        customMaxPartDurationSec: 4.2,
+        customMaxPartSizeBytes: BoxJob.DefaultMaxPartBytes,
+        cleanCacheOnComplete: true,
+        pauseAfterEachPart: true);
+
+    q1.StartOrResumeQueue();
+    await q1.WaitForIdleAsync();
+
+    Assert(job1.Status == JobStatus.Paused, $"開啟 PauseAfterEachPart 完成 Part 1 後必須自動暫停，實際 {job1.Status}");
+    Assert(job1.Parts.Count == 1, $"第 1 輪暫停時應正好完成 1 個 Part，實際 {job1.Parts.Count}");
+    PartResult p1 = job1.Parts[0];
+    Assert(p1.IsFinalizedAndDelivered, "Part 1 必須標記 IsFinalizedAndDelivered=true");
+    Assert(File.Exists(p1.VideoOutputPath) && File.Exists(p1.SrtSubtitlePath) && File.Exists(p1.FullTimelineCsvPath),
+        "Part 1 必須完整產出主影片、.srt 字幕與完整 CSV 清單");
+
+    string segDir = PortableEnvironment.ResolveJobSegmentCacheDirectory(job1);
+    for (int idx = p1.FirstItemIndex; idx <= p1.LastItemIndex; idx++)
+    {
+        MediaItem it = job1.Items[idx];
+        Assert(it.SegmentCleanedAfterPartMerge, $"Part 1 的項目 {idx} 應已標記 SegmentCleanedAfterPartMerge=true");
+        Assert(!File.Exists(Path.Combine(segDir, it.SegmentFileName)), $"Part 1 的暫存切片 {it.SegmentFileName} 必須已立即刪除釋放空間");
+    }
+    await VerifyVideoStreamDualDecodeAsync(p1.VideoOutputPath, 1920, 1080, "aac");
+
+    // 透過內建安全釋放 API 刪除 Part 1 主影片（保留 .srt 與清單）
+    var (delOk, delMsg, freedBytes) = await q1.DeleteLocalPartVideoKeepRecordsAsync(job1.JobId, 1);
+    Assert(delOk && freedBytes > 0, $"安全刪除 Part 1 影片失敗: {delMsg}");
+    Assert(!File.Exists(p1.VideoOutputPath), "Part 1 主影片應已從硬碟刪除");
+    Assert(File.Exists(p1.SrtSubtitlePath) && File.Exists(p1.FullTimelineCsvPath), "刪除主影片時必須保留 .srt 字幕與 CSV 清單");
+    Assert(p1.LocalVideoDeletedByUser, "Part 1 應標記 LocalVideoDeletedByUser=true");
+
+    // 模擬關閉程式並重啟載入 queue_state.json，點擊「繼續」製作 Part 2
+    var q2 = new JobQueueManager(hwService);
+    await q2.InitializeAsync();
+    var job2 = q2.GetJobsSnapshot().First(j => j.JobId == job1.JobId);
+    Assert(job2.Parts.Count == 1 && job2.Parts[0].LocalVideoDeletedByUser, "重啟載入後應保留 Part 1 已釋放狀態");
+
+    q2.StartOrResumeQueue();
+    await q2.WaitForIdleAsync();
+
+    Assert(!File.Exists(p1.VideoOutputPath), "續作 Part 2 時絕不可重建或重轉已刪除的 Part 1！");
+    Assert(job2.Parts.Count >= 2, $"第 2 輪後應至少完成 Part 2，實際 {job2.Parts.Count}");
+    PartResult p2 = job2.Parts[1];
+    Assert(File.Exists(p2.VideoOutputPath), "Part 2 主影片應存在於硬碟");
+    await VerifyVideoStreamDualDecodeAsync(p2.VideoOutputPath, 1920, 1080, "aac");
+
+    // 模擬使用者「不按 App 按鈕，直接在 Windows 檔案總管手動刪除 Part 2 影片檔」後直接點擊「繼續」！
+    File.Delete(p2.VideoOutputPath);
+    Assert(!File.Exists(p2.VideoOutputPath), "Part 2 主影片應已被模擬總管手動刪除");
+
+    // 跑完最後一卷直到整體任務 Completed（防無限迴圈最多跑 5 輪）
+    for (int round = 0; round < 5 && job2.Status == JobStatus.Paused; round++)
+    {
+        q2.StartOrResumeQueue();
+        await q2.WaitForIdleAsync();
+    }
+
+    Assert(job2.Status == JobStatus.Completed && job2.FailedItems == 0,
+        $"刪檔續作最終必須順利結案 Completed，實際 Status={job2.Status}, Err={job2.LastError}");
+    Assert(job2.Parts.Count >= 3, $"9 張照片 4.2s 單卷應產生至少 3 卷 Part，實際 {job2.Parts.Count}");
+    Assert(!File.Exists(p1.VideoOutputPath) && !File.Exists(p2.VideoOutputPath),
+        "最終完卷後 Part 1 與 Part 2 皆不可被重轉重建！");
+    Assert(job2.Parts[0].LocalVideoDeletedByUser && job2.Parts[1].LocalVideoDeletedByUser,
+        "Part 1（App 刪除）與 Part 2（檔案總管手動刪除）皆應自動標記 LocalVideoDeletedByUser=true");
+    PartResult lastPart = job2.Parts[^1];
+    Assert(File.Exists(lastPart.VideoOutputPath) && File.Exists(lastPart.SrtSubtitlePath),
+        "最後一卷主影片與 .srt 字幕必須存在");
+    await VerifyVideoStreamDualDecodeAsync(lastPart.VideoOutputPath, 1920, 1080, "aac");
+    Console.WriteLine($"  -> 15A 每 Part 自動暫停 + App/總管雙重刪檔釋放空間 + 跨重啟續作 ({job2.Parts.Count} Parts，0 重轉) 100% 通過！");
+
+    // -------------------------------------------------------------------------
+    // 15B：手動「提前封裝已轉切片為一卷 Part 並清暫存」(FlushCompletedSegmentsToPartNowAsync)
+    // -------------------------------------------------------------------------
+    string s15bIn = Path.Combine(workRoot, "Stage15B_ManualFlushIn");
+    string s15bOut = Path.Combine(workRoot, "Stage15B_ManualFlushOut");
+    Directory.CreateDirectory(s15bIn);
+    Directory.CreateDirectory(s15bOut);
+    for (int i = 0; i < 4; i++)
+    {
+        string pPath = Path.Combine(s15bIn, $"M_{i + 1:D2}.jpg");
+        using var img = new MagickImage($"xc:hsl({(i * 80) % 360},65%,50%)", 1920, 1080);
+        img.Format = MagickFormat.Jpg;
+        img.Write(pPath);
+    }
+
+    var q3 = new JobQueueManager(hwService);
+    var job3 = q3.EnqueueNewJob(s15bIn, s15bOut, "1080p60_8bit_mp4", "auto", 1.5, customMaxPartDurationSec: 60.0, cleanCacheOnComplete: true, pauseAfterEachPart: false);
+    // 模擬已先完成前 2 張切片並暫停（尚未達 60 秒單 Part 上限）
+    var scanner = new MediaScannerService();
+    var scanned3 = await scanner.ScanFolderAsync(s15bIn, 60.0, BoxJob.DefaultMaxPartBytes, s15bOut, ".mp4", 60);
+    var transcoder = new SegmentTranscoderService();
+    var hw = await hwService.GetCapabilitiesAsync(forceReprobe: false);
+    var preset1080 = QualityPreset.GetByIdOrDefault("1080p60_8bit_mp4");
+    var enc1080 = hwService.SelectBestEncoder(hw, preset1080, "auto");
+    string segDir3 = PortableEnvironment.ResolveJobSegmentCacheDirectory(job3);
+    Directory.CreateDirectory(segDir3);
+    for (int i = 0; i < 2; i++)
+    {
+        var outSeg = await transcoder.TranscodeItemAsync(scanned3[i], preset1080, enc1080, false, 1.5, segDir3, CancellationToken.None);
+        scanned3[i].SegmentFileName = outSeg.SegmentFileName;
+        scanned3[i].EncodedSizeBytes = outSeg.EncodedSizeBytes;
+        scanned3[i].EncodedDurationSeconds = outSeg.EncodedDurationSeconds;
+        scanned3[i].Status = SegmentStatus.Completed;
+    }
+    q3.MutateStateUnderLock(() =>
+    {
+        job3.Items = scanned3;
+        job3.TotalItems = scanned3.Count;
+        job3.CompletedItems = 2;
+        job3.Status = JobStatus.Paused;
+        job3.LockedFfmpegEncoder = enc1080.FfmpegEncoderName;
+        job3.LockedCodecFamily = enc1080.CodecFamily;
+        job3.LockedUse10Bit = false;
+    });
+
+    var (flushCnt, flushBytes) = q3.GetFlushableUnmergedSegmentsInfo(job3.JobId);
+    Assert(flushCnt == 2 && flushBytes > 0, $"預期 2 筆可手動提前成卷切片，實際 {flushCnt}");
+
+    var (fOk, fMsg, createdParts) = await q3.FlushCompletedSegmentsToPartNowAsync(job3.JobId);
+    Assert(fOk && createdParts.Count == 1, $"手動提前封裝切片失敗: {fMsg}");
+    Assert(!File.Exists(Path.Combine(segDir3, scanned3[0].SegmentFileName)) &&
+           !File.Exists(Path.Combine(segDir3, scanned3[1].SegmentFileName)),
+        "手動提前成卷後必須立即刪除前 2 筆暫存切片！");
+
+    // 刪除手動提前產出的 Part 1 後點繼續，剩餘 2 張應乾淨收尾為 Part 2/2！
+    File.Delete(createdParts[0].VideoOutputPath);
+    q3.StartOrResumeQueue();
+    await q3.WaitForIdleAsync();
+
+    Assert(job3.Status == JobStatus.Completed && job3.Parts.Count == 2 && job3.FailedItems == 0,
+        $"手動提前成卷並刪檔續作後應順利產出 2 Parts 並完卷，實際 Status={job3.Status}, Parts={job3.Parts.Count}, Err={job3.LastError}");
+    Assert(!File.Exists(createdParts[0].VideoOutputPath) && File.Exists(job3.Parts[1].VideoOutputPath),
+        "Part 1 不應重轉，Part 2 應完整產出");
+    await VerifyVideoStreamDualDecodeAsync(job3.Parts[1].VideoOutputPath, 1920, 1080, "aac");
+    Console.WriteLine("  -> 15B 暫停期間手動「提前封裝已轉切片」+ 刪檔續作完卷 Part 2/2 100% 通過！");
+
+    // 清理驗證產生的佇列檔
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+    if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
 }
 
 sealed class LocalYouTubeProtocolTestServer : IDisposable

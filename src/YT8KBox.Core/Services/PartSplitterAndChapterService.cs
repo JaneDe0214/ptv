@@ -213,7 +213,8 @@ public sealed class PartSplitterAndChapterService
                     LastItemIndex = bucket[^1].Index,
                     EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
                     LatestCaptureTime = bucket.Max(x => x.CaptureTime),
-                    YouTubeDescription = sidecars.YouTubeDescription
+                    YouTubeDescription = sidecars.YouTubeDescription,
+                    IsFinalizedAndDelivered = true
                 });
 
                 currentPartNo++;
@@ -251,25 +252,33 @@ public sealed class PartSplitterAndChapterService
             throw new InvalidOperationException("沒有已完成的媒體切片可供封裝。");
         }
 
-        // 找出滾動階段已產出且實體檔案仍在磁碟上之既有 Part
+        // 找出滾動階段已封裝交付之既有 Part（關鍵：即使使用者上傳雲端後已手動刪除本機 .mp4 釋放硬碟空間，只要已標記交付/清暫存，仍完整保留不重轉！）
         var existingRollingParts = job.Parts
-            .Where(p => !string.IsNullOrWhiteSpace(p.VideoOutputPath) &&
-                        File.Exists(PortableEnvironment.ToExtendedSyntaxPath(p.VideoOutputPath)) &&
-                        new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(p.VideoOutputPath)).Length > SegmentTranscoderService.MinValidSegmentBytes)
+            .Where(p =>
+            {
+                bool hasCleanedItems = allCompletedItems.Any(i => i.Index >= p.FirstItemIndex && i.Index <= p.LastItemIndex && i.SegmentCleanedAfterPartMerge);
+                if (!hasCleanedItems)
+                    return false;
+
+                if (p.IsFinalizedAndDelivered || p.LocalVideoDeletedByUser)
+                    return true;
+
+                return !string.IsNullOrWhiteSpace(p.VideoOutputPath) &&
+                       File.Exists(PortableEnvironment.ToExtendedSyntaxPath(p.VideoOutputPath)) &&
+                       new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(p.VideoOutputPath)).Length > SegmentTranscoderService.MinValidSegmentBytes;
+            })
             .OrderBy(p => p.PartNumber)
             .ToList();
 
-        // 驗證是否為有效滾動前綴（項目已標記 SegmentCleanedAfterPartMerge 且檔案存在）
         var coveredByRolling = new HashSet<int>();
         foreach (PartResult rp in existingRollingParts)
         {
-            bool hasCleanedItems = allCompletedItems.Any(i => i.Index >= rp.FirstItemIndex && i.Index <= rp.LastItemIndex && i.SegmentCleanedAfterPartMerge);
-            if (!hasCleanedItems)
+            rp.IsFinalizedAndDelivered = true;
+            if (!string.IsNullOrWhiteSpace(rp.VideoOutputPath) &&
+                !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(rp.VideoOutputPath)))
             {
-                // 若為舊版完整完成後重新重試產生的 Parts（切片皆仍在磁碟且未滾動清理），改走標準全量重併
-                existingRollingParts.Clear();
-                coveredByRolling.Clear();
-                break;
+                rp.LocalVideoDeletedByUser = true;
+                rp.LocalVideoDeletedAt ??= DateTime.Now;
             }
             for (int idx = rp.FirstItemIndex; idx <= rp.LastItemIndex; idx++)
                 coveredByRolling.Add(idx);
@@ -388,7 +397,8 @@ public sealed class PartSplitterAndChapterService
                                 LastItemIndex = bucket[^1].Index,
                                 EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
                                 LatestCaptureTime = bucket.Max(x => x.CaptureTime),
-                                YouTubeDescription = sidecars.YouTubeDescription
+                                YouTubeDescription = sidecars.YouTubeDescription,
+                                IsFinalizedAndDelivered = true
                             };
 
                             finalParts.Add(partResult);
@@ -488,7 +498,8 @@ public sealed class PartSplitterAndChapterService
                                 LastItemIndex = staged.Items[^1].Index,
                                 EarliestCaptureTime = staged.Items.Min(x => x.CaptureTime),
                                 LatestCaptureTime = staged.Items.Max(x => x.CaptureTime),
-                                YouTubeDescription = sidecars.YouTubeDescription
+                                YouTubeDescription = sidecars.YouTubeDescription,
+                                IsFinalizedAndDelivered = true
                             };
 
                             AddPartPathsToSet(writtenPaths, builtPart);
@@ -517,8 +528,16 @@ public sealed class PartSplitterAndChapterService
                 bool needsDescRefresh = pr.TotalParts != finalTotal;
                 pr.TotalParts = finalTotal;
 
-                // 若總集數 >= 100 而前期滾動檔名為 2 位數 (_Part01)，無損更名為 3 位數 (_Part001)
-                if (finalTotal > 1 && finalDigits > 2 && !string.IsNullOrWhiteSpace(pr.VideoOutputPath))
+                bool videoExistsOnDisk = !string.IsNullOrWhiteSpace(pr.VideoOutputPath) &&
+                                         File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.VideoOutputPath));
+                if (!videoExistsOnDisk && pr.IsFinalizedAndDelivered)
+                {
+                    pr.LocalVideoDeletedByUser = true;
+                    pr.LocalVideoDeletedAt ??= DateTime.Now;
+                }
+
+                // 若總集數 >= 100 而前期滾動檔名為 2 位數 (_Part01)，無損更名為 3 位數 (_Part001)（若使用者已刪除本機影片則不強迫重建已刪檔案）
+                if (finalTotal > 1 && finalDigits > 2 && videoExistsOnDisk)
                 {
                     string expectedPartTag = $"_Part{pr.PartNumber.ToString($"D{finalDigits}", CultureInfo.InvariantCulture)}";
                     if (!Path.GetFileNameWithoutExtension(pr.VideoOutputPath).EndsWith(expectedPartTag, StringComparison.OrdinalIgnoreCase))
@@ -529,11 +548,8 @@ public sealed class PartSplitterAndChapterService
                         string newSrt = Path.Combine(job.OutputFolderPath, newStem + ".srt");
                         string newTxt = Path.Combine(job.OutputFolderPath, newStem + "_完整時間軸清單.txt");
                         string newCsv = Path.Combine(job.OutputFolderPath, newStem + "_完整時間軸清單.csv");
-                        if (File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.VideoOutputPath)))
-                        {
-                            MoveFileExtendedWithRetry(pr.VideoOutputPath, newVid);
-                            pr.VideoOutputPath = newVid;
-                        }
+                        MoveFileExtendedWithRetry(pr.VideoOutputPath, newVid);
+                        pr.VideoOutputPath = newVid;
                         SafeDeleteSidecarIfExists(pr.DescriptionOutputPath);
                         SafeDeleteSidecarIfExists(pr.SrtSubtitlePath);
                         SafeDeleteSidecarIfExists(pr.FullTimelineTxtPath);
@@ -546,12 +562,16 @@ public sealed class PartSplitterAndChapterService
                     }
                 }
 
-                bool missingSidecar = string.IsNullOrWhiteSpace(pr.SrtSubtitlePath) ||
-                                      !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.SrtSubtitlePath)) ||
-                                      string.IsNullOrWhiteSpace(pr.FullTimelineTxtPath) ||
-                                      !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.FullTimelineTxtPath)) ||
-                                      string.IsNullOrWhiteSpace(pr.FullTimelineCsvPath) ||
-                                      !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.FullTimelineCsvPath));
+                bool missingSidecar = videoExistsOnDisk &&
+                                      (string.IsNullOrWhiteSpace(pr.SrtSubtitlePath) ||
+                                       !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.SrtSubtitlePath)) ||
+                                       string.IsNullOrWhiteSpace(pr.FullTimelineTxtPath) ||
+                                       !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.FullTimelineTxtPath)) ||
+                                       string.IsNullOrWhiteSpace(pr.FullTimelineCsvPath) ||
+                                       !File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.FullTimelineCsvPath)));
+
+                bool descStillOnDisk = !string.IsNullOrWhiteSpace(pr.DescriptionOutputPath) &&
+                                       File.Exists(PortableEnvironment.ToExtendedSyntaxPath(pr.DescriptionOutputPath));
 
                 if ((needsDescRefresh || missingSidecar) && !string.IsNullOrWhiteSpace(pr.VideoOutputPath))
                 {
@@ -560,23 +580,43 @@ public sealed class PartSplitterAndChapterService
                         .ToList();
                     if (partItems.Count > 0)
                     {
-                        string currentStem = Path.GetFileNameWithoutExtension(pr.VideoOutputPath);
-                        var sidecars = WritePartMetadataSidecars(
-                            outputFolder: job.OutputFolderPath,
-                            stem: currentStem,
-                            boxTitle: safeBaseName,
-                            rootFolderDisplayName: rootFolderName,
-                            partNumber: pr.PartNumber,
-                            totalParts: finalTotal,
-                            partItems: partItems,
-                            useSubfolderMode: hasAnySubfoldersInRoot,
-                            videoFileSizeBytes: pr.FileSizeBytes,
-                            actualPartDurationSeconds: pr.TotalDurationSeconds);
-                        pr.DescriptionOutputPath = sidecars.DescPath;
-                        pr.SrtSubtitlePath = sidecars.SrtPath;
-                        pr.FullTimelineTxtPath = sidecars.TxtPath;
-                        pr.FullTimelineCsvPath = sidecars.CsvPath;
-                        pr.YouTubeDescription = sidecars.YouTubeDescription;
+                        if (videoExistsOnDisk)
+                        {
+                            string currentStem = Path.GetFileNameWithoutExtension(pr.VideoOutputPath);
+                            var sidecars = WritePartMetadataSidecars(
+                                outputFolder: job.OutputFolderPath,
+                                stem: currentStem,
+                                boxTitle: safeBaseName,
+                                rootFolderDisplayName: rootFolderName,
+                                partNumber: pr.PartNumber,
+                                totalParts: finalTotal,
+                                partItems: partItems,
+                                useSubfolderMode: hasAnySubfoldersInRoot,
+                                videoFileSizeBytes: pr.FileSizeBytes,
+                                actualPartDurationSeconds: pr.TotalDurationSeconds);
+                            pr.DescriptionOutputPath = sidecars.DescPath;
+                            pr.SrtSubtitlePath = sidecars.SrtPath;
+                            pr.FullTimelineTxtPath = sidecars.TxtPath;
+                            pr.FullTimelineCsvPath = sidecars.CsvPath;
+                            pr.YouTubeDescription = sidecars.YouTubeDescription;
+                        }
+                        else
+                        {
+                            // 本機主影片已由使用者上傳後刪除：僅同步更新記憶體與仍存在的說明檔（絕不重建已刪的主影片）
+                            string refreshedDesc = GenerateYouTubeDescription(
+                                boxTitle: safeBaseName,
+                                rootFolderDisplayName: rootFolderName,
+                                partNumber: pr.PartNumber,
+                                totalParts: finalTotal,
+                                partItems: partItems,
+                                useSubfolderMode: hasAnySubfoldersInRoot,
+                                actualPartDurationSeconds: pr.TotalDurationSeconds);
+                            pr.YouTubeDescription = refreshedDesc;
+                            if (descStillOnDisk)
+                            {
+                                PortableEnvironment.AtomicWriteAllText(pr.DescriptionOutputPath, refreshedDesc);
+                            }
+                        }
                     }
                 }
 
