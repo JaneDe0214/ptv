@@ -238,6 +238,45 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void BtnRebuildSelectedPart_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var part = _vm.SelectedPart;
+        if (part == null)
+            return;
+
+        string sizeStr = part.FileSizeBytes >= 1_000_000_000L
+            ? $"{part.FileSizeBytes / 1_000_000_000.0:F2} GB"
+            : $"{part.FileSizeBytes / 1_000_000.0:F1} MB";
+
+        var confirm = MessageBox.Show(
+            this,
+            $"確定要單獨重做 {part.DisplayLabel} 嗎？\n\n" +
+            $"· 涵蓋項目：共 {part.ItemCount} 個媒體項目（索引 {part.FirstItemIndex} ～ {part.LastItemIndex}）\n" +
+            $"· 預估輸出容量：約 {sizeStr}\n" +
+            $"· 輸出檔案：{part.VideoOutputPath}\n\n" +
+            "· 系統只會從原始來源資料夾重新轉碼並封裝這 1 卷，完全不影響其他已完成的 Part 與主佇列進度。\n" +
+            "· 重做期間支援隨時暫停與斷點續傳，完成後將自動刪除重做暫存並停住供您重新上傳。",
+            "確認單獨重做指定分卷",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes)
+            return;
+
+        try
+        {
+            var (ok, msg) = await _vm.RebuildSelectedPartAsync();
+            MessageBox.Show(this, msg, ok ? "已啟動單卷重做" : "單卷重做提示", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"啟動單卷重做失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private void BtnMoveUp_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobUp();
     private void BtnMoveDown_Click(object sender, RoutedEventArgs e) => _vm.MoveSelectedJobDown();
 

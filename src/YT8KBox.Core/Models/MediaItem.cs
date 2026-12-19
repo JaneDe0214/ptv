@@ -94,4 +94,16 @@ public sealed class MediaItem
     public double EncodedDurationSeconds { get; set; }
     public bool SegmentCleanedAfterPartMerge { get; set; }
     public string? ErrorMessage { get; set; }
+
+    /// <summary>
+    /// 建立獨立重做單一 Part 用的隔離副本，完全不更動主任務佇列中的原項目完成狀態與清理標記。
+    /// </summary>
+    public MediaItem CloneForRebuild()
+    {
+        var copy = (MediaItem)MemberwiseClone();
+        copy.Status = SegmentStatus.Pending;
+        copy.SegmentCleanedAfterPartMerge = false;
+        copy.ErrorMessage = null;
+        return copy;
+    }
 }

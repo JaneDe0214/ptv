@@ -362,6 +362,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 {
                     PauseAfterEachPart = false;
                 }
+                if (!value && _directMergeWhenRamFull)
+                {
+                    DirectMergeWhenRamFull = false;
+                }
             }
         }
     }
@@ -397,6 +401,42 @@ public sealed class MainViewModel : INotifyPropertyChanged
             }
         }
     }
+
+    private bool _directMergeWhenRamFull = true;
+    public bool DirectMergeWhenRamFull
+    {
+        get => _directMergeWhenRamFull;
+        set
+        {
+            if (_directMergeWhenRamFull != value)
+            {
+                _directMergeWhenRamFull = value;
+                OnPropertyChanged();
+                _queueManager.UpdateSettings(s => s.DirectMergeWhenRamFull = value);
+                if (value && !_cleanCacheOnComplete)
+                {
+                    CleanCacheOnComplete = true;
+                }
+                // 即時同步至所有尚未完成之佇列任務（執行或暫停中途切換皆立即生效）
+                _queueManager.MutateStateUnderLock(() =>
+                {
+                    foreach (BoxJob j in _queueManager.GetJobsSnapshot())
+                    {
+                        if (j.Status != JobStatus.Completed)
+                        {
+                            j.DirectMergeWhenRamFull = value;
+                            if (value) j.CleanCacheOnComplete = true;
+                        }
+                    }
+                });
+                _ = _queueManager.PersistStateNowAsync(throttled: true);
+            }
+        }
+    }
+
+    public string RamCacheStatusText => _queueManager.GetLiveRamCacheSummaryText();
+    public Visibility RamCacheStatusVisibility =>
+        string.IsNullOrWhiteSpace(RamCacheStatusText) ? Visibility.Collapsed : Visibility.Visible;
 
     private string _hardwareBadgeText = "正在探測系統 GPU 硬體加速晶片 (Intel / NVIDIA / AMD)...";
     public string HardwareBadgeText
@@ -464,6 +504,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(HasSelectedPart));
                 OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
                 OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
+                OnPropertyChanged(nameof(CanRebuildSelectedPart));
                 OnPropertyChanged(nameof(HasSelectedPartSrt));
                 OnPropertyChanged(nameof(HasSelectedPartCsv));
                 NotifyYouTubeCommandStatesChanged();
@@ -574,6 +615,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         SelectedPart != null &&
         SelectedPart.YouTubeUploadStatus != YouTubeUploadStatus.Uploading &&
         HasSelectedPartVideoOnDisk;
+    public bool CanRebuildSelectedPart =>
+        !_isClosing &&
+        !_isQueueControlBusy &&
+        SelectedJobRow != null &&
+        !SelectedJobRow.IsActivelyRunning &&
+        SelectedPart != null &&
+        SelectedPart.YouTubeUploadStatus != YouTubeUploadStatus.Uploading;
     public bool CanFlushCompletedSegmentsAsPart
     {
         get
@@ -594,7 +642,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (cnt <= 0)
                 return "目前尚無已轉碼完成且未合併的連續暫存切片（請先暫停執行中任務）";
             string sz = bytes >= 1_000_000_000L ? $"{bytes / 1_000_000_000.0:F2} GB" : $"{bytes / 1_000_000.0:F1} MB";
-            return $"立即將目前已完成的 {cnt} 筆連續切片（約 {sz}）無損封裝為一個完整 Part 並清除暫存檔，方便先上傳雲端並刪檔騰出空間！";
+            return $"立即將目前已完成的 {cnt} 筆連續切片（約 {sz}）逐卷無損封裝為完整 Part 並即時清除暫存檔，方便先上傳雲端並刪檔騰出空間！";
         }
     }
     public bool HasSelectedPartSrt => SelectedPart != null && !string.IsNullOrWhiteSpace(SelectedPart.SrtSubtitlePath) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(SelectedPart.SrtSubtitlePath));
@@ -832,6 +880,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _autoResumeOnStartup = _queueManager.Settings.AutoResumeQueueOnStartup;
         _cleanCacheOnComplete = _queueManager.Settings.CleanSegmentCacheAfterMerge;
         _pauseAfterEachPart = _queueManager.Settings.PauseAfterEachPart;
+        _directMergeWhenRamFull = _queueManager.Settings.DirectMergeWhenRamFull;
         _selectedYouTubePrivacy = YouTubePrivacyOptions.FirstOrDefault(x => x.Value == _queueManager.Settings.YouTubePrivacyStatus) ?? YouTubePrivacyOptions[0];
         _selectedYouTubeChunk = YouTubeChunkOptions.FirstOrDefault(x => x.Value == _queueManager.Settings.YouTubeUploadChunkMb) ?? YouTubeChunkOptions[2];
         _selectedYouTubeConcurrency = YouTubeConcurrencyOptions.FirstOrDefault(x => x.Value == _queueManager.Settings.YouTubeMaxConcurrentUploads) ?? YouTubeConcurrencyOptions[1];
@@ -864,6 +913,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(AutoResumeOnStartup));
         OnPropertyChanged(nameof(CleanCacheOnComplete));
         OnPropertyChanged(nameof(PauseAfterEachPart));
+        OnPropertyChanged(nameof(DirectMergeWhenRamFull));
+        OnPropertyChanged(nameof(RamCacheStatusText));
+        OnPropertyChanged(nameof(RamCacheStatusVisibility));
         OnPropertyChanged(nameof(SelectedYouTubePrivacy));
         OnPropertyChanged(nameof(SelectedYouTubeChunk));
         OnPropertyChanged(nameof(SelectedYouTubeConcurrency));
@@ -1081,7 +1133,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             customMaxPartDurationSec: maxDurSec,
             customMaxPartSizeBytes: maxBytes,
             cleanCacheOnComplete: CleanCacheOnComplete,
-            pauseAfterEachPart: PauseAfterEachPart);
+            pauseAfterEachPart: PauseAfterEachPart,
+            directMergeWhenRamFull: DirectMergeWhenRamFull);
 
         SyncJobRowsFromManager();
         SelectedJobRow = JobRows.FirstOrDefault(r => r.JobId == created.JobId) ?? SelectedJobRow;
@@ -1171,6 +1224,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
         RefreshSelectedJobParts();
         NotifyCommandStatesChanged();
         return (res.Success, res.Message);
+    }
+
+    public async Task<(bool Success, string Message)> RebuildSelectedPartAsync()
+    {
+        if (SelectedJobRow == null || SelectedPart == null || _isClosing || _isQueueControlBusy)
+            return (false, "請先暫停任務並選取要單獨重做的 Part。");
+
+        string targetJobId = SelectedJobRow.JobId;
+        int targetPartNo = SelectedPart.PartNumber;
+        (bool Success, string Message) res = (false, string.Empty);
+        await RunQueueControlOperationAsync(async () =>
+        {
+            res = await _queueManager.RequestRebuildSpecificPartAsync(targetJobId, targetPartNo);
+        });
+        SyncJobRowsFromManager();
+        RefreshSelectedJobParts();
+        NotifyCommandStatesChanged();
+        return res;
     }
 
     public Task RemoveJobByIdAsync(string jobId) =>
@@ -1480,10 +1551,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasSelectedPart));
         OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
         OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
+        OnPropertyChanged(nameof(CanRebuildSelectedPart));
         OnPropertyChanged(nameof(CanFlushCompletedSegmentsAsPart));
         OnPropertyChanged(nameof(FlushSegmentsButtonTooltip));
         OnPropertyChanged(nameof(HasSelectedPartSrt));
         OnPropertyChanged(nameof(HasSelectedPartCsv));
+        OnPropertyChanged(nameof(RamCacheStatusText));
+        OnPropertyChanged(nameof(RamCacheStatusVisibility));
         NotifyYouTubeCommandStatesChanged();
     }
 
@@ -1554,6 +1628,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(HasSelectedPart));
             OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
             OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
+            OnPropertyChanged(nameof(CanRebuildSelectedPart));
             OnPropertyChanged(nameof(HasSelectedPartSrt));
             OnPropertyChanged(nameof(HasSelectedPartCsv));
             NotifyYouTubeCommandStatesChanged();
@@ -1574,6 +1649,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasSelectedPart));
         OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
         OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
+        OnPropertyChanged(nameof(CanRebuildSelectedPart));
         OnPropertyChanged(nameof(HasSelectedPartSrt));
         OnPropertyChanged(nameof(HasSelectedPartCsv));
         OnPropertyChanged(nameof(SelectedPartPreviewText));

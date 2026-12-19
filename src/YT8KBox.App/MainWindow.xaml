@@ -245,8 +245,13 @@
                                           Content="分 Part 合併完畢即刻清除已用完暫存切片（大幅節省預留硬碟空間）"/>
                                 <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
                                           IsChecked="{Binding PauseAfterEachPart}"
+                                          Margin="0,0,0,8"
                                           ToolTip="彈性硬碟空間調度模式：每封裝好 1 個 Part 並清除該卷暫存後自動暫停，您可先上傳雲端並刪除本機該 Part 影片釋放空間，再點「繼續」做下一卷（絕不重做已刪 Part）！"
                                           Content="每完成 1 個 Part 即自動暫停（方便先上傳雲端並刪除此 Part 騰出空間後再繼續）"/>
+                                <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
+                                          IsChecked="{Binding DirectMergeWhenRamFull}"
+                                          ToolTip="大記憶體零 SSD 損耗模式（32GB 以上自動啟用，128GB 主機最高運用 ~84 GiB 並自動保留 ≥14 GiB 防 Swap）：照片、影片與錄音全程於 RAM 轉碼暫存，達水位即由記憶體直接單趟無損封裝落地為最終 Part（1.0× 寫入零 SSD 中繼檔）；取消勾選時仍用大記憶體緩衝，滿載則順序落盤以湊滿 250 GB 單卷。"
+                                          Content="🧠 極致大記憶體零中繼寫入（RAM 滿即直出成卷，大幅降低 SSD 損耗）"/>
                             </StackPanel>
                         </Border>
 
@@ -309,6 +314,14 @@
                                        TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        Margin="0,2,0,0"/>
+                            <TextBlock Text="{Binding RamCacheStatusText}"
+                                       Visibility="{Binding RamCacheStatusVisibility}"
+                                       FontSize="11.5"
+                                       FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis"
+                                       Foreground="{DynamicResource TextAccentInfoBrush}"
+                                       ToolTip="{Binding RamCacheStatusText}"
+                                       Margin="0,3,0,0"/>
                         </StackPanel>
 
                         <WrapPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center">
@@ -534,9 +547,15 @@
                                     <Button Content="🗑️ 刪此 Part 釋放空間"
                                             IsEnabled="{Binding CanDeleteSelectedPartLocalVideo}"
                                             Style="{StaticResource ModernButtonStyle}"
-                                            Margin="0,2,0,2"
+                                            Margin="0,2,6,2"
                                             ToolTip="確認已上傳雲端後，只刪除本 Part 佔空間的主影片檔（保留 .srt 字幕、說明與清單並鎖定進度，後續點繼續絕不重做！）"
                                             Click="BtnDeleteLocalPartVideo_Click"/>
+                                    <Button Content="🔄 重做此 Part"
+                                            IsEnabled="{Binding CanRebuildSelectedPart}"
+                                            Style="{StaticResource ModernButtonStyle}"
+                                            Margin="0,2,0,2"
+                                            ToolTip="若此 Part 上傳 YouTube 處理失敗且本機影片已刪除，可單獨重新轉碼封裝本卷內容（支援暫停續傳，絕不影響其他 Part！）"
+                                            Click="BtnRebuildSelectedPart_Click"/>
                                 </WrapPanel>
 
                                 <!-- 第二列：完整顯示容量 (GB / GiB)、時長、字數與字幕/上傳狀態 -->

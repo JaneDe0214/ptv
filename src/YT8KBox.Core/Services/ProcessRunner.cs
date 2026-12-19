@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -22,7 +23,7 @@ public static class ProcessRunner
         CancellationToken cancellationToken = default,
         int? timeoutMs = null,
         ProcessPriorityClass priority = ProcessPriorityClass.Normal) =>
-        RunCoreAsync(fileName, arguments, writeStdInAsync: null, cancellationToken, timeoutMs, priority);
+        RunCoreAsync(fileName, arguments, writeStdInAsync: null, readBinaryStdOutAsync: null, cancellationToken, timeoutMs, priority);
 
     /// <summary>
     /// 支援非同步二進位串流寫入 StandardInput（例如直傳 Raw P010LE/NV12 幀至熱啟動 GPU 編碼管線）：
@@ -35,12 +36,27 @@ public static class ProcessRunner
         CancellationToken cancellationToken = default,
         int? timeoutMs = null,
         ProcessPriorityClass priority = ProcessPriorityClass.Normal) =>
-        RunCoreAsync(fileName, arguments, writeStdInAsync, cancellationToken, timeoutMs, priority);
+        RunCoreAsync(fileName, arguments, writeStdInAsync, readBinaryStdOutAsync: null, cancellationToken, timeoutMs, priority);
+
+    /// <summary>
+    /// 支援雙向或單向二進位串流（可同時透過 pipe:0 餵入 Raw YUV、並透過 pipe:1 將 FFmpeg 編碼輸出直接收進大記憶體緩衝池，0 Bytes SSD 中繼寫入）：
+    /// 完整排空 Stderr 防止 Pipe 死鎖，並維持 Win32 Job Object 守護與完整逾時/取消終止保護。
+    /// </summary>
+    public static Task<ProcessRunResult> RunWithBinaryOutputAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        Func<Stream, CancellationToken, Task> readBinaryStdOutAsync,
+        Func<Stream, CancellationToken, Task>? writeStdInAsync = null,
+        CancellationToken cancellationToken = default,
+        int? timeoutMs = null,
+        ProcessPriorityClass priority = ProcessPriorityClass.Normal) =>
+        RunCoreAsync(fileName, arguments, writeStdInAsync, readBinaryStdOutAsync, cancellationToken, timeoutMs, priority);
 
     private static async Task<ProcessRunResult> RunCoreAsync(
         string fileName,
         IReadOnlyList<string> arguments,
         Func<Stream, CancellationToken, Task>? writeStdInAsync,
+        Func<Stream, CancellationToken, Task>? readBinaryStdOutAsync,
         CancellationToken cancellationToken,
         int? timeoutMs,
         ProcessPriorityClass priority)
@@ -55,9 +71,13 @@ public static class ProcessRunner
             RedirectStandardInput = writeStdInAsync != null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+
+        if (readBinaryStdOutAsync == null)
+        {
+            psi.StandardOutputEncoding = Encoding.UTF8;
+        }
 
         foreach (string arg in arguments)
         {
@@ -69,17 +89,20 @@ public static class ProcessRunner
         var stdoutBuilder = new StringBuilder();
         var stderrBuilder = new StringBuilder();
 
-        process.OutputDataReceived += (_, e) =>
+        if (readBinaryStdOutAsync == null)
         {
-            if (e.Data != null)
+            process.OutputDataReceived += (_, e) =>
             {
-                lock (stdoutBuilder)
+                if (e.Data != null)
                 {
-                    if (stdoutBuilder.Length < 1024 * 1024)
-                        stdoutBuilder.AppendLine(e.Data);
+                    lock (stdoutBuilder)
+                    {
+                        if (stdoutBuilder.Length < 1024 * 1024)
+                            stdoutBuilder.AppendLine(e.Data);
+                    }
                 }
-            }
-        };
+            };
+        }
 
         process.ErrorDataReceived += (_, e) =>
         {
@@ -112,7 +135,10 @@ public static class ProcessRunner
             // 部分環境限制調整優先權時安全忽略
         }
 
-        process.BeginOutputReadLine();
+        if (readBinaryStdOutAsync == null)
+        {
+            process.BeginOutputReadLine();
+        }
         process.BeginErrorReadLine();
 
         using var timeoutCts = timeoutMs.HasValue
@@ -125,25 +151,102 @@ public static class ProcessRunner
 
         try
         {
-            if (writeStdInAsync != null)
+            if (writeStdInAsync != null || readBinaryStdOutAsync != null)
             {
-                Task waitExitTask = process.WaitForExitAsync(effectiveCt);
-                try
+                using var ioAbortCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveCt);
+                CancellationToken ioCt = ioAbortCts.Token;
+                ExceptionDispatchInfo? primaryIoFault = null;
+                int abortTriggered = 0;
+
+                void KillProcessFast()
                 {
-                    await writeStdInAsync(process.StandardInput.BaseStream, effectiveCt).ConfigureAwait(false);
-                    await process.StandardInput.BaseStream.FlushAsync(effectiveCt).ConfigureAwait(false);
+                    try
+                    {
+                        if (!process.HasExited)
+                        {
+                            process.Kill(entireProcessTree: true);
+                        }
+                    }
+                    catch
+                    {
+                        // 程序可能已結束
+                    }
                 }
-                catch (IOException)
+
+                void TriggerIoAbort(Exception ex)
                 {
-                    // 子程序若提早結束會關閉 Pipe，安全忽略並等待取得完整 stderr 與 ExitCode
+                    if (Interlocked.Exchange(ref abortTriggered, 1) == 0)
+                    {
+                        primaryIoFault = ExceptionDispatchInfo.Capture(ex);
+                        try { ioAbortCts.Cancel(); } catch { }
+                        // 立即強制終止子程序並中斷雙向 Pipe，徹底根除「讀取端/寫入端任一拋出例外導致子程序塞滿 Pipe、Task.WhenAll 永久死鎖」之風險！
+                        KillProcessFast();
+                    }
                 }
-                catch (ObjectDisposedException)
+
+                // Windows 匿名 Pipe 的同步讀寫不會單靠 CancellationToken 中斷，註冊外層取消立即終止子程序以瞬間解除 Pipe 阻塞
+                using var externalCancelReg = effectiveCt.Register(KillProcessFast);
+
+                Task waitExitTask = process.WaitForExitAsync(ioCt);
+
+                Task writeTask = writeStdInAsync != null
+                    ? Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await writeStdInAsync(process.StandardInput.BaseStream, ioCt).ConfigureAwait(false);
+                            await process.StandardInput.BaseStream.FlushAsync(ioCt).ConfigureAwait(false);
+                        }
+                        catch (IOException)
+                        {
+                            // 子程序若提早結束或被中止會關閉 Pipe，安全忽略並等待取得完整 stderr 與 ExitCode
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // 同上
+                        }
+                        catch (OperationCanceledException) when (ioCt.IsCancellationRequested)
+                        {
+                            // 預期內的取消或讀取端異常中止
+                        }
+                        catch (Exception ex)
+                        {
+                            TriggerIoAbort(ex);
+                        }
+                        finally
+                        {
+                            try { process.StandardInput.Close(); } catch { }
+                        }
+                    }, CancellationToken.None)
+                    : Task.CompletedTask;
+
+                Task readTask = readBinaryStdOutAsync != null
+                    ? Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await readBinaryStdOutAsync(process.StandardOutput.BaseStream, ioCt).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (ioCt.IsCancellationRequested)
+                        {
+                            // 預期內的取消或寫入端異常中止
+                        }
+                        catch (Exception ex)
+                        {
+                            TriggerIoAbort(ex);
+                        }
+                    }, CancellationToken.None)
+                    : Task.CompletedTask;
+
+                await Task.WhenAll(writeTask, readTask).ConfigureAwait(false);
+
+                // 外層取消/逾時優先權高於內部 Pipe 例外
+                effectiveCt.ThrowIfCancellationRequested();
+
+                if (primaryIoFault != null)
                 {
-                    // 同上
-                }
-                finally
-                {
-                    try { process.StandardInput.Close(); } catch { }
+                    await TryKillAndWaitProcessTreeAsync(process).ConfigureAwait(false);
+                    primaryIoFault.Throw();
                 }
 
                 await waitExitTask.ConfigureAwait(false);

@@ -27,6 +27,18 @@ public sealed class PartResult
     public int ItemCount { get; set; }
     public int FirstItemIndex { get; set; }
     public int LastItemIndex { get; set; }
+
+    /// <summary>
+    /// 本卷區間 [FirstItemIndex..LastItemIndex] 內因來源損毀而被略過（未併入本卷）的失敗項目索引；
+    /// 無略過時為 null（不佔用 JSON 空間），確保後續重試與最終清單核對 100% 精確不漏也不重覆！
+    /// </summary>
+    public List<int>? SkippedItemIndices { get; set; }
+
+    public bool ContainsItemIndex(int index) =>
+        index >= FirstItemIndex &&
+        index <= LastItemIndex &&
+        (SkippedItemIndices == null || !SkippedItemIndices.Contains(index));
+
     public DateTime EarliestCaptureTime { get; set; }
     public DateTime LatestCaptureTime { get; set; }
     public string YouTubeDescription { get; set; } = string.Empty;
@@ -165,6 +177,19 @@ public sealed class BoxJob
     /// 方便使用者先將該 Part 上傳雲端並刪除本機檔案釋放硬碟空間，再點擊「繼續」製作下一卷！
     /// </summary>
     public bool PauseAfterEachPart { get; set; }
+
+    /// <summary>
+    /// 極致大記憶體零中繼寫入模式（預設開啟，僅於 32GB+ 大記憶體主機啟用 RamSegmentStore 時生效）：
+    /// 照片、影片與錄音全程轉碼常駐 RAM，當記憶體暫存池達安全水位（例如 128GB 主機約 71 GiB）即直接由 RAM 單趟無損封裝落地為最終 Part，
+    /// 達成 1.0× 寫入零 SSD 中繼檔損耗；關閉時仍使用大記憶體緩衝，滿載則順序落盤以湊滿單卷 250 GB 上限。
+    /// </summary>
+    public bool DirectMergeWhenRamFull { get; set; } = true;
+
+    /// <summary>
+    /// 指定單獨重做某一卷已交付／已刪除 Part 的編號（例如 Part 42 上傳 YouTube 處理失敗時，只重做該卷而不影響其餘所有分卷）；
+    /// 一般主流程為 null。
+    /// </summary>
+    public int? RebuildingPartNumber { get; set; }
 
     public JobStatus Status { get; set; } = JobStatus.Pending;
     public string StatusDetail { get; set; } = "等待排程中";

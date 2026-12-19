@@ -119,6 +119,64 @@ public static class PortableEnvironment
     public static string FfmpegPath => LazyFfmpegPath.Value;
     public static string FfprobePath => LazyFfprobePath.Value;
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    /// <summary>
+    /// 查詢系統即時總實體記憶體、可用實體記憶體、總 Commit 上限與可用 Commit 餘裕（Bytes）。
+    /// Windows 在分頁檔較小時，可用 Commit 可能遠低於可用實體記憶體，必須兩者同步把關以徹底杜絕 OOM 與 Swap 抖動！
+    /// </summary>
+    public static (long TotalPhysicalBytes, long AvailablePhysicalBytes, long TotalCommitBytes, long AvailableCommitBytes) GetDetailedSystemMemoryStatusBytes()
+    {
+        try
+        {
+            var status = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+            if (GlobalMemoryStatusEx(ref status))
+            {
+                long totalPhys = status.ullTotalPhys > long.MaxValue ? long.MaxValue : (long)status.ullTotalPhys;
+                long availPhys = status.ullAvailPhys > long.MaxValue ? long.MaxValue : (long)status.ullAvailPhys;
+                long totalCommit = status.ullTotalPageFile > long.MaxValue ? long.MaxValue : (long)status.ullTotalPageFile;
+                long availCommit = status.ullAvailPageFile > long.MaxValue ? long.MaxValue : (long)status.ullAvailPageFile;
+                return (totalPhys, availPhys, totalCommit, availCommit);
+            }
+        }
+        catch
+        {
+            // Ignore
+        }
+
+        long gcTotal = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        long fallbackTotal = gcTotal > 0 ? gcTotal : 0L;
+        long fallbackAvail = fallbackTotal / 2;
+        return (fallbackTotal, fallbackAvail, fallbackTotal, fallbackAvail);
+    }
+
+    /// <summary>
+    /// 查詢系統即時總實體記憶體與目前「安全可配置記憶體」（取可用實體記憶體與可用 Commit 餘裕之最小值，防 OOM 與 Swap）。
+    /// </summary>
+    public static (long TotalPhysicalBytes, long AvailablePhysicalBytes) GetSystemMemoryStatusBytes()
+    {
+        var (totalPhys, availPhys, _, availCommit) = GetDetailedSystemMemoryStatusBytes();
+        long safeAvail = (availPhys > 0 && availCommit > 0)
+            ? Math.Min(availPhys, availCommit)
+            : Math.Max(availPhys, availCommit);
+        return (totalPhys, safeAvail);
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool GetDiskFreeSpaceExW(
         string lpDirectoryName,
@@ -448,7 +506,8 @@ public static class PortableEnvironment
             byte[] utf8Bytes = includeUtf8Bom
                 ? [.. Utf8WithBom.GetPreamble(), .. Utf8NoBom.GetBytes(content)]
                 : Utf8NoBom.GetBytes(content);
-            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536, FileOptions.None))
+            int fsBufSize = utf8Bytes.Length >= 4 * 1024 * 1024 ? (1024 * 1024) : 65536;
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: fsBufSize, FileOptions.None))
             {
                 fs.Write(utf8Bytes, 0, utf8Bytes.Length);
                 if (flushToDisk)

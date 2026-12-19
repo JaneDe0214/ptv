@@ -138,7 +138,8 @@ public sealed class PartSplitterAndChapterService
         string collisionTag,
         bool hasAnySubfoldersInRoot,
         IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        RamSegmentStore? ramStore = null)
     {
         if (bucketItems.Count == 0)
             return [];
@@ -153,7 +154,7 @@ public sealed class PartSplitterAndChapterService
         string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
 
         var sizeSafeItems = await SplitOversizedSingleSegmentsIfNeededAsync(
-            bucketItems.ToList(), preset, jobSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct).ConfigureAwait(false);
+            bucketItems.ToList(), preset, jobSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct, ramStore).ConfigureAwait(false);
         var planned = PlanParts(sizeSafeItems, effectiveMaxDuration, effectiveMaxBytes);
         var dynamicBuckets = planned.Select(p => p.Items).ToList();
 
@@ -169,7 +170,7 @@ public sealed class PartSplitterAndChapterService
             var (tempVideoPath, actualBytes, actualDur, splitOccurred) = await MergeAndGatekeepSingleBucketAsync(
                 job, preset, jobSegmentDir, dynamicBuckets, bucketIdx, currentPartNo,
                 Math.Max(currentPartNo + 1, startingPartNumber + dynamicBuckets.Count),
-                effectiveMaxDuration, effectiveMaxBytes, progress, ct).ConfigureAwait(false);
+                effectiveMaxDuration, effectiveMaxBytes, progress, ct, ramStore).ConfigureAwait(false);
 
             if (splitOccurred)
             {
@@ -211,6 +212,7 @@ public sealed class PartSplitterAndChapterService
                     ItemCount = bucket.Count,
                     FirstItemIndex = bucket[0].Index,
                     LastItemIndex = bucket[^1].Index,
+                    SkippedItemIndices = ComputeSkippedIndicesInBucket(bucket),
                     EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
                     LatestCaptureTime = bucket.Max(x => x.CaptureTime),
                     YouTubeDescription = sidecars.YouTubeDescription,
@@ -218,6 +220,116 @@ public sealed class PartSplitterAndChapterService
                 });
 
                 currentPartNo++;
+                bucketIdx++;
+            }
+            catch
+            {
+                SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
+                throw;
+            }
+        }
+
+        return produced;
+    }
+
+    /// <summary>
+    /// 單獨重做指定分卷（例如某卷 Part 上傳 YouTube 處理失敗且本機影片已刪除）：
+    /// 嚴格沿用原 Part 檔名與總集數標記、通過 256GB / 12小時守門員並以單趟 -moov_size 無損落地，同步刷新 .srt 與完整清單，絕不影響其他分卷！
+    /// </summary>
+    public async Task<List<PartResult>> AssembleSingleRebuiltPartAsync(
+        BoxJob job,
+        PartResult targetPart,
+        QualityPreset preset,
+        string rebuildSegmentDir,
+        IReadOnlyList<MediaItem> rebuiltItems,
+        bool hasAnySubfoldersInRoot,
+        IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
+        CancellationToken ct = default,
+        RamSegmentStore? ramStore = null)
+    {
+        if (rebuiltItems.Count == 0)
+            return [];
+
+        var (effectiveMaxDuration, effectiveMaxBytes) = ComputeEffectivePartLimits(job);
+        Directory.CreateDirectory(PortableEnvironment.ToExtendedSyntaxPath(job.OutputFolderPath));
+
+        string rootFolderName = PortableEnvironment.ExtractFolderDisplayTitle(job.SourceFolderPath);
+        string safeBaseName = PortableEnvironment.SanitizeSafeFileName(
+            string.IsNullOrWhiteSpace(job.Title) ? rootFolderName : job.Title,
+            maxTextElements: 100);
+        string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
+
+        int displayTotalParts = Math.Max(targetPart.TotalParts, job.Parts.Count);
+        int partDigits = Math.Max(2, Math.Max(displayTotalParts, targetPart.PartNumber).ToString(CultureInfo.InvariantCulture).Length);
+        string baseStem = !string.IsNullOrWhiteSpace(targetPart.VideoOutputPath)
+            ? Path.GetFileNameWithoutExtension(targetPart.VideoOutputPath)
+            : $"{safeBaseName}_{boxTag}箱{job.LockedOutputCollisionTag ?? string.Empty}_Part{targetPart.PartNumber.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}";
+
+        var sizeSafeItems = await SplitOversizedSingleSegmentsIfNeededAsync(
+            rebuiltItems.ToList(), preset, rebuildSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct, ramStore).ConfigureAwait(false);
+        var planned = PlanParts(sizeSafeItems, effectiveMaxDuration, effectiveMaxBytes);
+        var dynamicBuckets = planned.Select(p => p.Items).ToList();
+
+        var produced = new List<PartResult>(dynamicBuckets.Count);
+        int bucketIdx = 0;
+
+        while (bucketIdx < dynamicBuckets.Count)
+        {
+            ct.ThrowIfCancellationRequested();
+            List<MediaItem> bucket = dynamicBuckets[bucketIdx];
+
+            var (tempVideoPath, actualBytes, actualDur, splitOccurred) = await MergeAndGatekeepSingleBucketAsync(
+                job, preset, rebuildSegmentDir, dynamicBuckets, bucketIdx, targetPart.PartNumber,
+                Math.Max(1, displayTotalParts),
+                effectiveMaxDuration, effectiveMaxBytes, progress, ct, ramStore).ConfigureAwait(false);
+
+            if (splitOccurred)
+                continue;
+
+            try
+            {
+                string stem = dynamicBuckets.Count == 1
+                    ? baseStem
+                    : $"{baseStem}_重做{(char)('A' + Math.Min(bucketIdx, 25))}";
+                string finalVideoPath = Path.Combine(job.OutputFolderPath, stem + preset.ContainerExtension);
+
+                MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
+
+                var sidecars = WritePartMetadataSidecars(
+                    outputFolder: job.OutputFolderPath,
+                    stem: stem,
+                    boxTitle: safeBaseName,
+                    rootFolderDisplayName: rootFolderName,
+                    partNumber: targetPart.PartNumber,
+                    totalParts: displayTotalParts,
+                    partItems: bucket,
+                    useSubfolderMode: hasAnySubfoldersInRoot,
+                    videoFileSizeBytes: actualBytes,
+                    actualPartDurationSeconds: actualDur);
+
+                produced.Add(new PartResult
+                {
+                    PartNumber = targetPart.PartNumber,
+                    TotalParts = displayTotalParts,
+                    VideoOutputPath = finalVideoPath,
+                    DescriptionOutputPath = sidecars.DescPath,
+                    SrtSubtitlePath = sidecars.SrtPath,
+                    FullTimelineTxtPath = sidecars.TxtPath,
+                    FullTimelineCsvPath = sidecars.CsvPath,
+                    FileSizeBytes = actualBytes,
+                    TotalDurationSeconds = actualDur,
+                    ItemCount = bucket.Count,
+                    FirstItemIndex = bucket[0].Index,
+                    LastItemIndex = bucket[^1].Index,
+                    SkippedItemIndices = ComputeSkippedIndicesInBucket(bucket),
+                    EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
+                    LatestCaptureTime = bucket.Max(x => x.CaptureTime),
+                    YouTubeDescription = sidecars.YouTubeDescription,
+                    IsFinalizedAndDelivered = true,
+                    LocalVideoDeletedByUser = false,
+                    LocalVideoDeletedAt = null
+                });
+
                 bucketIdx++;
             }
             catch
@@ -240,7 +352,8 @@ public sealed class PartSplitterAndChapterService
         string jobSegmentDir,
         IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
         CancellationToken ct = default,
-        Func<PartResult, IReadOnlyList<MediaItem>, Task>? onIncrementalPartFinalizedAsync = null)
+        Func<PartResult, IReadOnlyList<MediaItem>, Task>? onIncrementalPartFinalizedAsync = null,
+        RamSegmentStore? ramStore = null)
     {
         var allCompletedItems = job.Items
             .Where(x => x.Status == SegmentStatus.Completed)
@@ -256,7 +369,7 @@ public sealed class PartSplitterAndChapterService
         var existingRollingParts = job.Parts
             .Where(p =>
             {
-                bool hasCleanedItems = allCompletedItems.Any(i => i.Index >= p.FirstItemIndex && i.Index <= p.LastItemIndex && i.SegmentCleanedAfterPartMerge);
+                bool hasCleanedItems = allCompletedItems.Any(i => p.ContainsItemIndex(i.Index) && i.SegmentCleanedAfterPartMerge);
                 if (!hasCleanedItems)
                     return false;
 
@@ -281,11 +394,14 @@ public sealed class PartSplitterAndChapterService
                 rp.LocalVideoDeletedAt ??= DateTime.Now;
             }
             for (int idx = rp.FirstItemIndex; idx <= rp.LastItemIndex; idx++)
-                coveredByRolling.Add(idx);
+            {
+                if (rp.ContainsItemIndex(idx))
+                    coveredByRolling.Add(idx);
+            }
         }
 
         var remainingItems = existingRollingParts.Count > 0
-            ? allCompletedItems.Where(x => !coveredByRolling.Contains(x.Index)).ToList()
+            ? allCompletedItems.Where(x => !(x.SegmentCleanedAfterPartMerge && coveredByRolling.Contains(x.Index))).ToList()
             : allCompletedItems;
 
         var (effectiveMaxDuration, effectiveMaxBytes) = ComputeEffectivePartLimits(job);
@@ -323,7 +439,7 @@ public sealed class PartSplitterAndChapterService
             if (remainingItems.Count > 0)
             {
                 var sizeSafeItems = await SplitOversizedSingleSegmentsIfNeededAsync(
-                    remainingItems, preset, jobSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct).ConfigureAwait(false);
+                    remainingItems, preset, jobSegmentDir, effectiveMaxBytes, effectiveMaxDuration, ct, ramStore).ConfigureAwait(false);
 
                 var initialPlanned = PlanParts(sizeSafeItems, effectiveMaxDuration, effectiveMaxBytes);
                 var dynamicBuckets = initialPlanned.Select(p => p.Items).ToList();
@@ -341,7 +457,7 @@ public sealed class PartSplitterAndChapterService
                     ownPreviousPaths,
                     checkAlsoSinglePart: !isMultiPartOutput);
 
-                bool canImmediateFinalizeAndClean = isMultiPartOutput && job.CleanCacheOnComplete && job.FailedItems == 0;
+                bool canImmediateFinalizeAndClean = isMultiPartOutput && job.CleanCacheOnComplete;
                 int nextPartNo = existingRollingParts.Count + 1;
                 int bucketIdx = 0;
 
@@ -356,7 +472,7 @@ public sealed class PartSplitterAndChapterService
 
                         var (tempVideoPath, actualBytes, actualDur, splitOccurred) = await MergeAndGatekeepSingleBucketAsync(
                             job, preset, jobSegmentDir, dynamicBuckets, bucketIdx, nextPartNo, estTotal,
-                            effectiveMaxDuration, effectiveMaxBytes, progress, ct).ConfigureAwait(false);
+                            effectiveMaxDuration, effectiveMaxBytes, progress, ct, ramStore).ConfigureAwait(false);
 
                         if (splitOccurred)
                             continue;
@@ -395,6 +511,7 @@ public sealed class PartSplitterAndChapterService
                                 ItemCount = bucket.Count,
                                 FirstItemIndex = bucket[0].Index,
                                 LastItemIndex = bucket[^1].Index,
+                                SkippedItemIndices = ComputeSkippedIndicesInBucket(bucket),
                                 EarliestCaptureTime = bucket.Min(x => x.CaptureTime),
                                 LatestCaptureTime = bucket.Max(x => x.CaptureTime),
                                 YouTubeDescription = sidecars.YouTubeDescription,
@@ -432,7 +549,7 @@ public sealed class PartSplitterAndChapterService
 
                         var (tempVideoPath, actualBytes, actualDur, splitOccurred) = await MergeAndGatekeepSingleBucketAsync(
                             job, preset, jobSegmentDir, dynamicBuckets, bucketIdx, displayPartNo, displayTotal,
-                            effectiveMaxDuration, effectiveMaxBytes, progress, ct).ConfigureAwait(false);
+                            effectiveMaxDuration, effectiveMaxBytes, progress, ct, ramStore).ConfigureAwait(false);
 
                         if (splitOccurred)
                             continue;
@@ -496,6 +613,7 @@ public sealed class PartSplitterAndChapterService
                                 ItemCount = staged.Items.Count,
                                 FirstItemIndex = staged.Items[0].Index,
                                 LastItemIndex = staged.Items[^1].Index,
+                                SkippedItemIndices = ComputeSkippedIndicesInBucket(staged.Items),
                                 EarliestCaptureTime = staged.Items.Min(x => x.CaptureTime),
                                 LatestCaptureTime = staged.Items.Max(x => x.CaptureTime),
                                 YouTubeDescription = sidecars.YouTubeDescription,
@@ -576,7 +694,7 @@ public sealed class PartSplitterAndChapterService
                 if ((needsDescRefresh || missingSidecar) && !string.IsNullOrWhiteSpace(pr.VideoOutputPath))
                 {
                     var partItems = allCompletedItems
-                        .Where(x => x.Index >= pr.FirstItemIndex && x.Index <= pr.LastItemIndex)
+                        .Where(x => pr.ContainsItemIndex(x.Index))
                         .ToList();
                     if (partItems.Count > 0)
                     {
@@ -651,65 +769,154 @@ public sealed class PartSplitterAndChapterService
         double effectiveMaxDuration,
         long effectiveMaxBytes,
         IProgress<(int CurrentPart, int TotalParts, string Message)>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        RamSegmentStore? ramStore = null)
     {
         List<MediaItem> bucket = dynamicBuckets[bucketIdx];
 
         // 執行期磁碟空間檢查：僅需確認夠寫入「當前這一卷 Part」（不再強迫預留全部分卷加總空間！）
         long bucketEstBytes = bucket.Sum(x => Math.Max(512L, x.EncodedSizeBytes));
+        bool isIsoBmffContainer = preset.ContainerExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                                  preset.ContainerExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase);
+        long reservedMoovBytes = 0L;
+        if (isIsoBmffContainer)
+        {
+            double estTotalDurSec = bucket.Sum(x => Math.Max(0.1, x.EncodedDurationSeconds));
+            long estVideoFrames = (long)Math.Ceiling(estTotalDurSec * Math.Max(1, preset.Fps));
+            long estAudioFrames = (long)Math.Ceiling(estTotalDurSec * (Math.Max(8000, preset.AudioSampleRate) / 1024.0));
+            // 單趟快啟預留 moov 標頭空間（約 2.5 倍安全餘裕），徹底消除 -movflags +faststart 對 250GB 檔案二次重讀重寫（省 250GB SSD 寫入並提速約 2 倍！）
+            reservedMoovBytes = Math.Clamp(
+                (estVideoFrames + estAudioFrames) * 32L + 512L * 1024L,
+                512L * 1024L,
+                160L * 1024L * 1024L);
+        }
+
         var outVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
-        if (outVol.IsValid && outVol.AvailableFreeBytes < (long)(bucketEstBytes * 1.01) + CriticalLowDiskBytes)
+        if (outVol.IsValid && outVol.AvailableFreeBytes < (long)(bucketEstBytes * 1.01) + reservedMoovBytes + CriticalLowDiskBytes)
         {
             double freeGb = outVol.AvailableFreeBytes / 1_000_000_000.0;
-            double needGb = ((long)(bucketEstBytes * 1.01) + CriticalLowDiskBytes) / 1_000_000_000.0;
+            double needGb = ((long)(bucketEstBytes * 1.01) + reservedMoovBytes + CriticalLowDiskBytes) / 1_000_000_000.0;
             throw new LowDiskAutoPauseException(
                 $"輸出磁碟 ({outVol.VolumeRoot}) 在封裝第 {displayPartNo} 卷時空間不足（剩餘 {freeGb:F2} GB，需至少 {needGb:F2} GB），已自動暫停並完整保存所有切片！");
         }
 
-        progress?.Report((displayPartNo, displayTotal, $"正在無損封裝第 {displayPartNo}/{displayTotal} 部箱子 ({bucket.Count} 個項目)..."));
-
-        string tempVideoPath = Path.Combine(job.OutputFolderPath, $".merging_{job.JobId}_p{displayPartNo:D4}_{Guid.NewGuid().ToString("N")[..6]}{preset.ContainerExtension}");
-        string concatListPath = Path.Combine(jobSegmentDir, $"concat_part_{displayPartNo:D4}_{Guid.NewGuid().ToString("N")[..6]}.txt");
-
+        int ramSourceCount = 0;
         var concatSb = new StringBuilder();
         foreach (MediaItem seg in bucket)
         {
-            string segFullPath = Path.Combine(jobSegmentDir, seg.SegmentFileName);
-            string segUrl = PortableEnvironment.ToFfmpegFileUrl(segFullPath);
+            string segUrl;
+            double? fragmentedVideoDur = null;
+            if (ramStore != null &&
+                ramStore.TryLeaseSegment(seg.SegmentFileName, out RamBlobLease? ramLease) &&
+                ramLease != null)
+            {
+                using (ramLease)
+                {
+                    segUrl = ramStore.BuildSegmentHttpUrl(seg.SegmentFileName);
+                    ramSourceCount++;
+                    if (RamSegmentStore.TryReadIsoBmffDurations(ramLease.Blob, out _, out double vidDur, out bool isFrag) &&
+                        isFrag && vidDur > 0.01)
+                    {
+                        fragmentedVideoDur = vidDur;
+                    }
+                }
+            }
+            else
+            {
+                string segFullPath = Path.Combine(jobSegmentDir, seg.SegmentFileName);
+                segUrl = PortableEnvironment.ToFfmpegFileUrl(segFullPath);
+                if (isIsoBmffContainer)
+                {
+                    try
+                    {
+                        using var segFs = PortableEnvironment.OpenExtendedFileStream(segFullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        if (RamSegmentStore.TryReadIsoBmffDurations(segFs, out _, out double diskVidDur, out bool isDiskFrag) &&
+                            isDiskFrag && diskVidDur > 0.01)
+                        {
+                            fragmentedVideoDur = diskVidDur;
+                        }
+                    }
+                    catch { }
+                }
+            }
             string escaped = segUrl.Replace("'", "'\\''");
             concatSb.Append("file '").Append(escaped).Append('\'').Append('\n');
+            if (fragmentedVideoDur.HasValue)
+            {
+                // 分段 fMP4 的 format.duration 會計入 AAC 1024-sample priming 尾差 (+21.333ms)；
+                // 顯式指定精確視訊軌 duration 可讓 concat 鎖定嚴格 60/1 fps 零漂移與零 DTS 警告！
+                concatSb.Append("duration ").Append(fragmentedVideoDur.Value.ToString("F6", CultureInfo.InvariantCulture)).Append('\n');
+            }
         }
+
+        string ramNote = ramSourceCount == bucket.Count
+            ? "（純 RAM 直出，0 中繼檔）"
+            : (ramSourceCount > 0 ? $"（含 {ramSourceCount} 筆 RAM 直出切片）" : string.Empty);
+        progress?.Report((displayPartNo, displayTotal, $"正在單趟無損封裝第 {displayPartNo}/{displayTotal} 部箱子 ({bucket.Count} 個項目){ramNote}..."));
+
+        string tempVideoPath = Path.Combine(job.OutputFolderPath, $".merging_{job.JobId}_p{displayPartNo:D4}_{Guid.NewGuid().ToString("N")[..6]}{preset.ContainerExtension}");
+        Directory.CreateDirectory(PortableEnvironment.ToExtendedSyntaxPath(jobSegmentDir));
+        string concatListPath = Path.Combine(jobSegmentDir, $"concat_part_{displayPartNo:D4}_{Guid.NewGuid().ToString("N")[..6]}.txt");
         PortableEnvironment.AtomicWriteAllText(concatListPath, concatSb.ToString());
 
-        var mergeArgs = new List<string>
-        {
-            "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "concat",
-            "-safe", "0",
-            "-protocol_whitelist", "file,crypto,data",
-            "-i", PortableEnvironment.ToFfmpegFileUrl(concatListPath),
-            "-c", "copy"
-        };
+        string protocolWhitelist = ramSourceCount > 0 ? "file,http,tcp,crypto,data" : "file,crypto,data";
 
-        if (preset.ContainerExtension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
-            preset.ContainerExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase))
+        List<string> BuildConcatMergeArgs(bool useSinglePassReservedMoov)
         {
-            mergeArgs.AddRange(["-movflags", "+faststart"]);
+            var args = new List<string>
+            {
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat",
+                "-safe", "0",
+                "-protocol_whitelist", protocolWhitelist,
+                "-i", PortableEnvironment.ToFfmpegFileUrl(concatListPath),
+                "-c", "copy"
+            };
+
+            if (isIsoBmffContainer)
+            {
+                if (useSinglePassReservedMoov && reservedMoovBytes > 0)
+                {
+                    args.AddRange(["-moov_size", reservedMoovBytes.ToString(CultureInfo.InvariantCulture)]);
+                }
+                else
+                {
+                    args.AddRange(["-movflags", "+faststart"]);
+                }
+            }
+
+            args.Add(PortableEnvironment.ToFfmpegFileUrl(tempVideoPath));
+            return args;
         }
 
-        mergeArgs.Add(PortableEnvironment.ToFfmpegFileUrl(tempVideoPath));
-
         ProcessRunResult mergeRes;
+        string extTempVideo = PortableEnvironment.ToExtendedSyntaxPath(tempVideoPath);
         try
         {
-            mergeRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, mergeArgs, ct).ConfigureAwait(false);
+            mergeRes = await ProcessRunner.RunAsync(
+                PortableEnvironment.FfmpegPath,
+                BuildConcatMergeArgs(useSinglePassReservedMoov: isIsoBmffContainer),
+                ct).ConfigureAwait(false);
+
+            // 若極端影格密度導致預留 moov 空間不足，自動無縫退回標準 +faststart 確保 100% 封裝成功！
+            if ((mergeRes.ExitCode != 0 || !File.Exists(extTempVideo)) && isIsoBmffContainer && !ct.IsCancellationRequested)
+            {
+                var midVol = PortableEnvironment.GetVolumeSpaceInfo(job.OutputFolderPath);
+                if (!midVol.IsValid || midVol.AvailableFreeBytes >= CriticalLowDiskBytes)
+                {
+                    SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
+                    mergeRes = await ProcessRunner.RunAsync(
+                        PortableEnvironment.FfmpegPath,
+                        BuildConcatMergeArgs(useSinglePassReservedMoov: false),
+                        ct).ConfigureAwait(false);
+                }
+            }
         }
         finally
         {
             SegmentTranscoderService.SafeDeleteFile(concatListPath);
         }
 
-        string extTempVideo = PortableEnvironment.ToExtendedSyntaxPath(tempVideoPath);
         if (mergeRes.ExitCode != 0 || !File.Exists(extTempVideo))
         {
             SegmentTranscoderService.SafeDeleteFile(tempVideoPath);
@@ -754,7 +961,8 @@ public sealed class PartSplitterAndChapterService
                     singleMaxBytes: Math.Min(effectiveMaxBytes, BoxJob.SafeHardMaxPartBytes) / 2,
                     singleMaxDuration: Math.Min(effectiveMaxDuration, BoxJob.SafeHardMaxPartSeconds) / 2,
                     depth: 0,
-                    ct).ConfigureAwait(false);
+                    ct,
+                    ramStore).ConfigureAwait(false);
 
                 if (forcedSubs.Count >= 2)
                 {
@@ -777,6 +985,35 @@ public sealed class PartSplitterAndChapterService
         }
 
         return (tempVideoPath, actualBytes, actualDur, false);
+    }
+
+    private static List<int>? ComputeSkippedIndicesInBucket(IReadOnlyList<MediaItem> bucket)
+    {
+        if (bucket.Count == 0)
+            return null;
+
+        int firstIdx = bucket[0].Index;
+        int lastIdx = bucket[^1].Index;
+        int span = lastIdx - firstIdx + 1;
+        if (span <= 1)
+            return null;
+
+        var present = new HashSet<int>(bucket.Count);
+        foreach (MediaItem item in bucket)
+        {
+            present.Add(item.Index);
+        }
+
+        if (present.Count >= span)
+            return null;
+
+        var skipped = new List<int>(span - present.Count);
+        for (int idx = firstIdx; idx <= lastIdx; idx++)
+        {
+            if (!present.Contains(idx))
+                skipped.Add(idx);
+        }
+        return skipped.Count > 0 ? skipped : null;
     }
 
     private static string NormalizeCleanFullPath(string path) =>
@@ -845,7 +1082,8 @@ public sealed class PartSplitterAndChapterService
         string jobSegmentDir,
         long effectiveMaxBytes,
         double effectiveMaxDuration,
-        CancellationToken ct)
+        CancellationToken ct,
+        RamSegmentStore? ramStore = null)
     {
         // 對齊 PlanParts 單一項目最大可容納容量：避免 243~248 GB 單檔被白切兩半又併回同一 Part
         long singleMaxBytes = Math.Max(512L * 1024L, (long)((effectiveMaxBytes - 4L * 1024L * 1024L) / 1.005));
@@ -863,7 +1101,7 @@ public sealed class PartSplitterAndChapterService
             }
 
             var subItems = await SplitSingleSegmentByKeyframesAsync(
-                item, preset, jobSegmentDir, singleMaxBytes, singleMaxDuration, depth: 0, ct).ConfigureAwait(false);
+                item, preset, jobSegmentDir, singleMaxBytes, singleMaxDuration, depth: 0, ct, ramStore).ConfigureAwait(false);
             output.AddRange(subItems);
         }
 
@@ -877,20 +1115,39 @@ public sealed class PartSplitterAndChapterService
         long singleMaxBytes,
         double singleMaxDuration,
         int depth,
-        CancellationToken ct)
+        CancellationToken ct,
+        RamSegmentStore? ramStore = null)
     {
         bool exceedsSize = item.EncodedSizeBytes > singleMaxBytes;
         bool exceedsDur = item.EncodedDurationSeconds > singleMaxDuration;
         if ((!exceedsSize && !exceedsDur) || depth >= 3)
             return [item];
 
+        string? ramSegUrl = null;
+        bool srcInRam = ramStore != null && ramStore.TryGetSegmentUrl(item.SegmentFileName, out ramSegUrl) && !string.IsNullOrEmpty(ramSegUrl);
         string srcSegPath = Path.Combine(jobSegmentDir, item.SegmentFileName);
+        string inputSpec = srcInRam ? ramSegUrl! : PortableEnvironment.ToFfmpegFileUrl(srcSegPath);
         double effectiveDur = item.EncodedDurationSeconds;
 
         // 若因先前的短逾時導致巨檔時長未讀出 (< 2.0s)，以 60 秒長逾時重測；若仍無標頭則依目標碼率保守推算秒數，絕不放行超限巨檔！
         if (effectiveDur < 2.0)
         {
-            effectiveDur = await SegmentTranscoderService.ProbeMaxDurationSecondsAsync(srcSegPath, ct, timeoutMs: 60000).ConfigureAwait(false);
+            bool gotRamDur = false;
+            if (srcInRam && ramStore!.TryLeaseSegment(item.SegmentFileName, out RamBlobLease? ramLease) && ramLease != null)
+            {
+                using (ramLease)
+                {
+                    if (RamSegmentStore.TryReadIsoBmffMaxDurationSeconds(ramLease.Blob, out double ramDur))
+                    {
+                        effectiveDur = ramDur;
+                        gotRamDur = true;
+                    }
+                }
+            }
+            if (!gotRamDur)
+            {
+                effectiveDur = await SegmentTranscoderService.ProbeMaxDurationSecondsAsync(srcInRam ? ramSegUrl! : srcSegPath, ct, timeoutMs: 60000).ConfigureAwait(false);
+            }
             if (effectiveDur < 2.0 && exceedsSize)
             {
                 double estBytesPerSec = Math.Max(1_000_000.0, preset.TargetBitrateMbps * 125_000.0);
@@ -909,6 +1166,7 @@ public sealed class PartSplitterAndChapterService
         // 每次切分附加唯一批次識別碼，避免 Post-Merge Gatekeeper 重切時覆寫或誤撈兄弟子切片（仍符合 seg_*_sub* 清理樣式）
         string batchToken = Guid.NewGuid().ToString("N")[..6];
         string tagPrefix = $"seg_{item.Index:D6}_sub_d{depth}_{batchToken}_";
+        Directory.CreateDirectory(PortableEnvironment.ToExtendedSyntaxPath(jobSegmentDir));
         // 關鍵修正：先將目錄長路徑中的 '%' 跳脫為 '%%'，再串接 '%04d'，防止輸出資料夾含 '%' 時 FFmpeg 報 Invalid segment filename template！
         string escapedSegDir = PortableEnvironment.ToExtendedSyntaxPath(jobSegmentDir).Replace("%", "%%");
         string patternPath = Path.Combine(escapedSegDir, $"{tagPrefix}%04d{preset.ContainerExtension}");
@@ -916,7 +1174,7 @@ public sealed class PartSplitterAndChapterService
         var splitArgs = new List<string>
         {
             "-y", "-hide_banner", "-loglevel", "error",
-            "-i", PortableEnvironment.ToFfmpegFileUrl(srcSegPath),
+            "-i", inputSpec,
             "-map", "0:V:0",
             "-map", "0:a:0?",
             "-c", "copy",

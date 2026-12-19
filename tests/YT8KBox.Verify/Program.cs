@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -18,6 +18,10 @@ bool onlyStage12 = args.Contains("--stage12", StringComparer.OrdinalIgnoreCase);
 bool onlyStage13 = args.Contains("--stage13", StringComparer.OrdinalIgnoreCase);
 bool onlyStage14 = args.Contains("--stage14", StringComparer.OrdinalIgnoreCase);
 bool onlyStage15 = args.Contains("--stage15", StringComparer.OrdinalIgnoreCase);
+bool onlyStage16 = args.Contains("--stage16", StringComparer.OrdinalIgnoreCase);
+bool onlyStage17 = args.Contains("--stage17", StringComparer.OrdinalIgnoreCase);
+bool onlyStage18 = args.Contains("--stage18", StringComparer.OrdinalIgnoreCase);
+bool onlyStage19 = args.Contains("--stage19", StringComparer.OrdinalIgnoreCase);
 string verifyWorkRoot = Path.Combine(Path.GetTempPath(), $"YT8KBox_DeepAudit_{DateTime.Now:yyyyMMdd_HHmmss}");
 Directory.CreateDirectory(verifyWorkRoot);
 
@@ -48,7 +52,7 @@ try
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
     Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
-    if (!onlyStage12 && !onlyStage13 && !onlyStage14 && !onlyStage15)
+    if (!onlyStage12 && !onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
     {
     bool hasRealSaFolder = Directory.Exists(sampleSaFolder) &&
                            Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).Length > 0 &&
@@ -616,7 +620,7 @@ try
     // =========================================================================
     // [階段 12/14] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
     // =========================================================================
-    if (!onlyStage13 && !onlyStage14 && !onlyStage15)
+    if (!onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
     {
     Console.WriteLine("\n[階段 12/14] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
     if (bestEnc.Vendor == GpuVendor.Intel)
@@ -803,7 +807,7 @@ try
     Assert(psnrAvg >= 43.0, $"8K 10-bit 客觀保真度 PSNR ({psnrAvg:F2} dB) 低於最高保真門檻 43.0 dB！");
     }
 
-    if (!onlyStage14 && !onlyStage15)
+    if (!onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
     {
     // =========================================================================
     // [階段 13/14] 光碟 .VOB / .ISO 零複製直讀、各式通話錄音/語音檔極速典藏卡片、垃圾檔防誤抓、民國年排序與「分 Part 滾動合併即時釋放暫存」實測
@@ -997,7 +1001,7 @@ try
     Console.WriteLine($"  -> 光碟 VOB / ISO-9660+Joliet 零複製 / 6 筆通話錄音極速封裝 / 分 Part 滾動合併 ({s13Job.Parts.Count} Parts) + SRT/TXT/CSV 與即時暫存清理 100% 通過！");
     }
 
-    if (!onlyStage15)
+    if (!onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
     {
     // =========================================================================
     // [階段 14/15] 250 筆巨量零遺漏 SRT／TXT／CSV 驗證 + 真實本機 HTTP YouTube Data API v3 極速斷點續傳（OAuth PKCE / DPAPI / 401 權杖續期 / 503 斷線 308 續傳 / multipart SRT 字幕 / SHA-256 位元一致）
@@ -1006,14 +1010,50 @@ try
     await RunStage14SrtAndYouTubeApiProtocolTestAsync(verifyWorkRoot);
     }
 
+    if (!onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
+    {
     // =========================================================================
-    // [階段 15/15] 彈性空間調度實測：每 Part 自動暫停 -> 清除暫存 -> 刪本機 Part01 釋放空間 -> 跨重啟續作 Part02（絕不重做 Part01）-> 檔案總管手動刪 Part02 -> 完卷 Part03 + 手動「提前封裝已轉切片」
+    // [階段 15/17] 彈性空間調度實測：每 Part 自動暫停 -> 清除暫存 -> 刪本機 Part01 釋放空間 -> 跨重啟續作 Part02（絕不重做 Part01）-> 檔案總管手動刪 Part02 -> 完卷 Part03 + 手動「提前封裝已轉切片」
     // =========================================================================
-    Console.WriteLine("\n[階段 15/15] 實測每 Part 自動暫停、刪除已上傳 Part 釋放空間後續作（絕不重轉）與手動提前成卷...");
+    Console.WriteLine("\n[階段 15/17] 實測每 Part 自動暫停、刪除已上傳 Part 釋放空間後續作（絕不重轉）與手動提前成卷...");
     await RunStage15FlexibleSpaceResumeTestAsync(verifyWorkRoot, hwService);
+    }
+
+    if (!onlyStage17 && !onlyStage18 && !onlyStage19)
+    {
+    // =========================================================================
+    // [階段 16/18] 損毀檔不卡死提前滾動合併 + 手動逐卷提前封裝 + 截斷 JPEG 容錯搶救 + 大記憶體零 SSD 寫入 Raw YUV 位元一致驗證
+    // =========================================================================
+    Console.WriteLine("\n[階段 16/18] 實測含損毀檔之滾動合併／手動多卷釋放、截斷圖搶救與大記憶體零 SSD 寫入緩衝池...");
+    await RunStage16FailedSkipAndRamPoolTestAsync(verifyWorkRoot, hwService);
+    }
+
+    if (!onlyStage18 && !onlyStage19)
+    {
+    // =========================================================================
+    // [階段 17/18] 單趟 -moov_size 快啟（免二次重寫 SSD）+ 純 C# 零子程序 MP4 時長精準對照 + 指定單卷獨立重做（已刪檔補做、不影響他卷與暫停態補做）
+    // =========================================================================
+    Console.WriteLine("\n[階段 17/18] 實測單趟 -moov_size 快啟、純 C# 時長解析與指定單卷獨立重做 (RebuildSpecificPartAsync)...");
+    await RunStage17SinglePartRebuildAndFastStartTestAsync(verifyWorkRoot, hwService);
+    }
+
+    if (!onlyStage19)
+    {
+    // =========================================================================
+    // [階段 18/19] 極致大記憶體零 SSD 中繼寫入引擎全流程實機驗證（照片批次 + 影片 + 錄音 0 Bytes 中繼檔、磁碟+RAM 混合直出、RAM 滿水位自動成卷）
+    // =========================================================================
+    Console.WriteLine("\n[階段 18/19] 實測極致大記憶體零 SSD 中繼寫入管線（照片批次/影片/錄音 0 中繼檔、磁碟+RAM 混合合併雙解碼與 RAM 滿水位自動直出成卷）...");
+    await RunStage18ZeroSsdRamSegmentPipelineTestAsync(verifyWorkRoot, hwService);
+    }
+
+    // =========================================================================
+    // [階段 19/19] 原生 VirtualAlloc/VirtualFree 即時歸還 Commit + ProcessRunner 雙向 Pipe 故障防死鎖 + HTTP 並行移除安全 + RAM 滿載落盤湊滿單卷
+    // =========================================================================
+    Console.WriteLine("\n[階段 19/19] 實測原生 VirtualAlloc/VirtualFree 即時退還 Commit、雙向 Pipe 防死鎖、HTTP 並行移除安全與關閉 RAM 滿即成卷之順序落盤...");
+    await RunStage19NativeVirtualMemoryAndDeadlockImmunityTestAsync(verifyWorkRoot, hwService);
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 15 階段全方位除錯、光碟/ISO/錄音、SRT/完整清單、YouTube API 與彈性空間調度實測 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 19 階段全方位除錯、光碟/ISO/錄音、SRT/完整清單、YouTube API、彈性空間調度、單卷重做、零 SSD 大記憶體與防死鎖原生存取實測 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally
@@ -1624,6 +1664,883 @@ static async Task RunStage15FlexibleSpaceResumeTestAsync(string workRoot, Hardwa
     Console.WriteLine("  -> 15B 暫停期間手動「提前封裝已轉切片」+ 刪檔續作完卷 Part 2/2 100% 通過！");
 
     // 清理驗證產生的佇列檔
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+    if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
+}
+
+static async Task RunStage16FailedSkipAndRamPoolTestAsync(string workRoot, HardwareAcceleratorService hwService)
+{
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+
+    // -------------------------------------------------------------------------
+    // 16A：大記憶體零 SSD 寫入 RawFrameMemoryPool 位元 100% 一致性驗證（p010le / nv12 / yuv420p10le / yuv420p）
+    // -------------------------------------------------------------------------
+    string s16RamDir = Path.Combine(workRoot, "Stage16A_RamExact");
+    Directory.CreateDirectory(s16RamDir);
+    string testPhotoPath = Path.Combine(s16RamDir, "gradient_test.jpg");
+    using (var grad = new MagickImage("gradient:red-blue", 1280, 960))
+    {
+        grad.Format = MagickFormat.Jpg;
+        grad.Quality = 95;
+        grad.Write(testPhotoPath);
+    }
+
+    var decoder = new PhotoDecoderService();
+    var sampleItem = new MediaItem { Index = 0, FullPath = testPhotoPath, FileName = "gradient_test.jpg", Kind = MediaKind.Photo };
+    foreach (string pixFmt in new[] { "p010le", "nv12", "yuv420p10le", "yuv420p" })
+    {
+        int w = 640, h = 360;
+        long expectedLen = PhotoDecoderService.ComputeRawYuvFrameByteLength(w, h, pixFmt);
+        string diskRefPath = Path.Combine(s16RamDir, $"ref_{pixFmt}.yuv");
+        string unusedFallbackPath = Path.Combine(s16RamDir, $"should_not_exist_{pixFmt}.yuv");
+
+        bool diskOk = decoder.TryRenderPhotoItemToRawYuv(sampleItem, w, h, pixFmt, diskRefPath, out int dw1, out int dh1, out string? err1);
+        Assert(diskOk && dw1 > 0 && dh1 > 0, $"磁碟基準 Raw YUV ({pixFmt}) 渲染失敗: ok={diskOk}, {dw1}x{dh1}, err={err1}");
+
+        using var pool = new RawFrameMemoryPool((int)expectedLen, expectedLen * 4);
+        bool ramOk = decoder.TryRenderPhotoItemToRawYuvAdaptive(
+            sampleItem, w, h, pixFmt, pool, unusedFallbackPath,
+            out PooledRawYuvBuffer? memBuf, out string? diskOutPath, out int dw2, out int dh2, out string? err2);
+        Assert(ramOk && memBuf != null && diskOutPath == null && dw2 == dw1 && dh2 == dh1,
+            $"記憶體 Raw YUV ({pixFmt}) 渲染失敗: ok={ramOk}, {dw2}x{dh2} vs {dw1}x{dh1}, err={err2}");
+        Assert(!File.Exists(unusedFallbackPath), $"啟用記憶體池時不可在 SSD 建立 {unusedFallbackPath}！");
+        Assert(pool.TotalMemoryHits == 1, $"預期記憶體命中 1 次，實際 {pool.TotalMemoryHits}");
+
+        byte[] diskBytes = File.ReadAllBytes(diskRefPath);
+        string shaDisk = Convert.ToHexString(SHA256.HashData(diskBytes));
+        string shaRam = Convert.ToHexString(SHA256.HashData(memBuf!.Buffer.AsSpan(0, memBuf.Length)));
+        memBuf.Dispose();
+        Assert(shaDisk == shaRam, $"像素格式 {pixFmt} 記憶體直出與磁碟寫出 SHA-256 必須 100% 位元一致！Disk={shaDisk}, RAM={shaRam}");
+    }
+    Console.WriteLine("  -> 16A RawFrameMemoryPool 四種像素格式 (p010le/nv12/yuv420p10le/yuv420p) 與磁碟版 SHA-256 100% 位元一致且 0 SSD 寫入！");
+
+    // -------------------------------------------------------------------------
+    // 16B：截斷 JPEG 容錯搶救測試（缺少結尾 FF D9 與尾段 MCU，驗證 FFmpeg -err_detect ignore_err -max_error_rate 1.0 搶救成功）
+    // -------------------------------------------------------------------------
+    string s16TruncDir = Path.Combine(workRoot, "Stage16B_TruncatedJpg");
+    string s16TruncSeg = Path.Combine(workRoot, "Stage16B_Seg");
+    Directory.CreateDirectory(s16TruncDir);
+    Directory.CreateDirectory(s16TruncSeg);
+    string intactJpg = Path.Combine(s16TruncDir, "intact.jpg");
+    using (var photo = new MagickImage("plasma:fractal", 1920, 1080))
+    {
+        photo.Format = MagickFormat.Jpg;
+        photo.Quality = 90;
+        photo.Write(intactJpg);
+    }
+    byte[] fullJpgBytes = File.ReadAllBytes(intactJpg);
+    string truncJpg = Path.Combine(s16TruncDir, "truncated_no_eoi.jpg");
+    File.WriteAllBytes(truncJpg, fullJpgBytes[..(int)(fullJpgBytes.Length * 0.85)]);
+
+    var hw = await hwService.GetCapabilitiesAsync(forceReprobe: false);
+    var preset1080 = QualityPreset.GetByIdOrDefault("1080p60_8bit_mp4");
+    var enc1080 = hwService.SelectBestEncoder(hw, preset1080, "auto");
+    var transcoder = new SegmentTranscoderService();
+    var truncItem = new MediaItem
+    {
+        Index = 0,
+        FullPath = truncJpg,
+        FileName = "truncated_no_eoi.jpg",
+        Kind = MediaKind.Photo,
+        SegmentFileName = "seg_000000.mp4"
+    };
+    var truncPrepared = transcoder.PrepareWorkItemOnCpu(truncItem, preset1080, enc1080, false, s16TruncSeg, s16TruncSeg);
+    var truncOutcome = await transcoder.TranscodeItemAsync(
+        truncItem, preset1080, enc1080, false, 1.0, s16TruncSeg, CancellationToken.None,
+        truncPrepared.PreRenderedCanvasPath, truncPrepared.PreRenderedPixelFormat,
+        truncPrepared.PreDecodedWidth, truncPrepared.PreDecodedHeight,
+        preRenderedRawYuvBuffer: truncPrepared.PreRenderedRawYuvBuffer,
+        preDecodeFailed: truncPrepared.PreDecodeFailed,
+        preDecodeDiagnostic: truncPrepared.PreDecodeDiagnostic,
+        isKnownCorruptNonImage: truncPrepared.IsKnownCorruptNonImage);
+    truncPrepared.ReleasePreRenderedResources();
+    Assert(truncOutcome.EncodedSizeBytes > SegmentTranscoderService.MinValidSegmentBytes, "截斷 JPEG 應成功透過容錯管線產出有效切片");
+    await VerifyVideoStreamDualDecodeAsync(Path.Combine(s16TruncSeg, truncOutcome.SegmentFileName), 1920, 1080, "aac");
+    Console.WriteLine("  -> 16B 截斷無 EOI 之老舊 JPEG 容錯搶救成功並通過雙重解碼驗證！");
+
+    // -------------------------------------------------------------------------
+    // 16C：任務穿插 3 種真實損毀照片（%PDF- 偽裝、全零磁區、檔頭亂碼），驗證自動滾動合併絕不卡死、即時清暫存並正確記錄 SkippedItemIndices！
+    // -------------------------------------------------------------------------
+    string s16In = Path.Combine(workRoot, "Stage16C_CorruptRollingIn");
+    string s16Out = Path.Combine(workRoot, "Stage16C_CorruptRollingOut");
+    Directory.CreateDirectory(s16In);
+    Directory.CreateDirectory(s16Out);
+
+    DateTime dtBase = new(2025, 3, 1, 10, 0, 0);
+    for (int i = 0; i < 11; i++)
+    {
+        string fn = $"P_{dtBase.AddMinutes(i):yyyyMMdd_HHmmss}_{i:D2}.jpg";
+        string full = Path.Combine(s16In, fn);
+        if (i == 0)
+        {
+            // 首張即為 %PDF-1.5 錯置檔（模擬 MOM 任務 idx=5308 卡住第一筆情境）
+            File.WriteAllBytes(full, Encoding.ASCII.GetBytes("%PDF-1.5\n%\xE4\xE3\xCF\xD2\n1 0 obj\n[/PDF/ImageC]\nendobj\n"));
+        }
+        else if (i == 3)
+        {
+            // 中間穿插全零損毀檔
+            File.WriteAllBytes(full, new byte[8192]);
+        }
+        else if (i == 7)
+        {
+            // 中間穿插叢集覆寫亂碼檔頭（尾巴還留 FF D9）
+            byte[] corrupt = new byte[4096];
+            new Random(42).NextBytes(corrupt);
+            corrupt[0] = 0x21; corrupt[1] = 0x04; corrupt[2] = 0x22;
+            corrupt[^2] = 0xFF; corrupt[^1] = 0xD9;
+            File.WriteAllBytes(full, corrupt);
+        }
+        else
+        {
+            using var img = new MagickImage($"xc:hsl({(i * 33) % 360},70%,48%)", 1920, 1080);
+            img.Format = MagickFormat.Jpg;
+            img.Quality = 90;
+            img.Write(full);
+        }
+    }
+
+    var q16 = new JobQueueManager(hwService);
+    int rollingEventsFired = 0;
+    q16.RollingPartFinalized += (_, _) => Interlocked.Increment(ref rollingEventsFired);
+    var job16 = q16.EnqueueNewJob(
+        sourceFolder: s16In,
+        outputFolder: s16Out,
+        qualityPresetId: "1080p60_8bit_mp4",
+        preferredEncoderId: "auto",
+        photoDurationSeconds: 1.5,
+        customMaxPartDurationSec: 4.2,
+        customMaxPartSizeBytes: BoxJob.DefaultMaxPartBytes,
+        cleanCacheOnComplete: true,
+        pauseAfterEachPart: false);
+
+    q16.StartOrResumeQueue();
+    await q16.WaitForIdleAsync();
+
+    Assert(job16.Status == JobStatus.Completed, $"含損毀檔之滾動合併任務應順利結案 Completed，實際 {job16.Status}, Err={job16.LastError}");
+    Assert(job16.CompletedItems == 8 && job16.FailedItems == 3,
+        $"預期 8 成功 + 3 失敗，實際 Completed={job16.CompletedItems}, Failed={job16.FailedItems}");
+    Assert(rollingEventsFired >= 1, $"即使有 3 筆損毀檔，滾動提前合併仍必須於轉碼期間正常觸發（實際觸發 {rollingEventsFired} 次）！");
+    Assert(job16.Parts.Count >= 3, $"8 張 1.5s 照片在 4.2s 上限下應產出至少 3 卷 Part，實際 {job16.Parts.Count}");
+
+    var failed0 = job16.Items[0];
+    var failed3 = job16.Items[3];
+    var failed7 = job16.Items[7];
+    Assert(failed0.Status == SegmentStatus.Failed && (failed0.ErrorMessage?.Contains("PDF", StringComparison.OrdinalIgnoreCase) ?? false),
+        $"%PDF- 偽裝圖應快速診斷回報 PDF 原因，實際：{failed0.ErrorMessage}");
+    Assert(failed3.Status == SegmentStatus.Failed && (failed3.ErrorMessage?.Contains("0x00", StringComparison.OrdinalIgnoreCase) ?? false),
+        $"全零損毀檔應快速診斷回報 0x00 原因，實際：{failed3.ErrorMessage}");
+    Assert(failed7.Status == SegmentStatus.Failed && (failed7.ErrorMessage?.Contains("檔頭", StringComparison.OrdinalIgnoreCase) ?? false),
+        $"亂碼檔頭損毀檔應清楚診斷檔頭損毀原因，實際：{failed7.ErrorMessage}");
+
+    foreach (PartResult pr in job16.Parts)
+    {
+        Assert(!pr.ContainsItemIndex(0) && !pr.ContainsItemIndex(3) && !pr.ContainsItemIndex(7),
+            $"Part {pr.PartNumber} 的 ContainsItemIndex 不得包含已略過的失敗項目索引！");
+        await VerifyVideoStreamDualDecodeAsync(pr.VideoOutputPath, 1920, 1080, "aac");
+    }
+    string segDir16 = PortableEnvironment.ResolveJobSegmentCacheDirectory(job16);
+    Assert(!Directory.Exists(segDir16) || Directory.GetFiles(segDir16, "seg_*.mp4").Length == 0,
+        "多卷含失敗項目任務完卷後必須已清理暫存切片，不可殘留多餘暫存檔！");
+    Console.WriteLine($"  -> 16C 穿插 3 種損毀圖之滾動合併成功（期間提前觸發 {rollingEventsFired} 次分卷釋放，共 {job16.Parts.Count} Parts，0 殘留暫存，診斷訊息精準）！");
+
+    // -------------------------------------------------------------------------
+    // 16D：手動多卷提前封裝（首筆即 Failed + 後續 5 筆 Completed 跨 2 卷 + 2 筆 Pending），100% 重現 MOM 任務情境！
+    // -------------------------------------------------------------------------
+    string s16dIn = Path.Combine(workRoot, "Stage16D_ManualCorruptIn");
+    string s16dOut = Path.Combine(workRoot, "Stage16D_ManualCorruptOut");
+    Directory.CreateDirectory(s16dIn);
+    Directory.CreateDirectory(s16dOut);
+    for (int i = 0; i < 8; i++)
+    {
+        string p = Path.Combine(s16dIn, $"K_{i:D2}.jpg");
+        if (i == 0)
+            File.WriteAllBytes(p, Encoding.ASCII.GetBytes("%PDF-1.4\ncorrupt\n"));
+        else
+        {
+            using var img = new MagickImage($"xc:hsl({(i * 45) % 360},70%,50%)", 1920, 1080);
+            img.Format = MagickFormat.Jpg;
+            img.Write(p);
+        }
+    }
+
+    var q16d = new JobQueueManager(hwService);
+    var job16d = q16d.EnqueueNewJob(s16dIn, s16dOut, "1080p60_8bit_mp4", "auto", 1.5, customMaxPartDurationSec: 4.2, cleanCacheOnComplete: true, pauseAfterEachPart: false);
+    var scanner16d = new MediaScannerService();
+    var scanned16d = await scanner16d.ScanFolderAsync(s16dIn, 4.2, BoxJob.DefaultMaxPartBytes, s16dOut, ".mp4", 60);
+    string segDir16d = PortableEnvironment.ResolveJobSegmentCacheDirectory(job16d);
+    Directory.CreateDirectory(segDir16d);
+    scanned16d[0].Status = SegmentStatus.Failed;
+    scanned16d[0].ErrorMessage = "來源照片無法解碼：PDF";
+    for (int i = 1; i <= 5; i++)
+    {
+        var segOut = await transcoder.TranscodeItemAsync(scanned16d[i], preset1080, enc1080, false, 1.5, segDir16d, CancellationToken.None);
+        scanned16d[i].SegmentFileName = segOut.SegmentFileName;
+        scanned16d[i].EncodedSizeBytes = segOut.EncodedSizeBytes;
+        scanned16d[i].EncodedDurationSeconds = segOut.EncodedDurationSeconds;
+        scanned16d[i].Status = SegmentStatus.Completed;
+    }
+    q16d.MutateStateUnderLock(() =>
+    {
+        job16d.Items = scanned16d;
+        job16d.TotalItems = scanned16d.Count;
+        job16d.CompletedItems = 5;
+        job16d.FailedItems = 1;
+        job16d.Status = JobStatus.Paused;
+        job16d.LockedFfmpegEncoder = enc1080.FfmpegEncoderName;
+        job16d.LockedCodecFamily = enc1080.CodecFamily;
+        job16d.LockedUse10Bit = false;
+    });
+
+    var (fCnt, fBytes) = q16d.GetFlushableUnmergedSegmentsInfo(job16d.JobId);
+    Assert(fCnt == 5 && fBytes > 0, $"首筆 Failed 時，手動提前封裝仍必須偵測到後續 5 筆已完成切片，實際 {fCnt}");
+
+    var (manualOk, manualMsg, manualParts) = await q16d.FlushCompletedSegmentsToPartNowAsync(job16d.JobId);
+    Assert(manualOk && manualParts.Count >= 2, $"5 筆 1.5s 切片 (4.2s 上限) 應逐卷手動封裝為至少 2 Parts，實際 ok={manualOk}, parts={manualParts.Count}, msg={manualMsg}");
+    for (int i = 1; i <= 5; i++)
+    {
+        Assert(scanned16d[i].SegmentCleanedAfterPartMerge && !File.Exists(Path.Combine(segDir16d, scanned16d[i].SegmentFileName)),
+            $"手動逐卷封裝後第 {i} 筆暫存切片必須已立即刪除！");
+    }
+
+    // 刪除 Part 1 後繼續完成最後 2 筆 Pending，驗證不重轉且順利結案！
+    File.Delete(manualParts[0].VideoOutputPath);
+    q16d.StartOrResumeQueue();
+    await q16d.WaitForIdleAsync();
+    Assert(job16d.Status == JobStatus.Completed && job16d.CompletedItems == 7 && job16d.FailedItems == 1 && job16d.Parts.Count >= 3,
+        $"手動逐卷釋放並刪檔續作應順利完卷，實際 Status={job16d.Status}, Completed={job16d.CompletedItems}, Parts={job16d.Parts.Count}");
+    Assert(!File.Exists(manualParts[0].VideoOutputPath), "已刪除的 Part 1 絕不可重轉重建");
+    await VerifyVideoStreamDualDecodeAsync(job16d.Parts[^1].VideoOutputPath, 1920, 1080, "aac");
+    Console.WriteLine($"  -> 16D 首筆 Failed + 5 筆跨 2 卷手動逐卷提前封裝 + 刪檔續作完卷 ({job16d.Parts.Count} Parts) 100% 通過！");
+
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+    if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
+}
+
+static async Task RunStage17SinglePartRebuildAndFastStartTestAsync(string workRoot, HardwareAcceleratorService hwService)
+{
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+
+    string s17In = Path.Combine(workRoot, "Stage17_RebuildIn");
+    string s17Out = Path.Combine(workRoot, "Stage17_RebuildOut");
+    Directory.CreateDirectory(s17In);
+    Directory.CreateDirectory(s17Out);
+
+    DateTime baseDt = new(2025, 5, 1, 9, 0, 0);
+    for (int i = 0; i < 6; i++)
+    {
+        string p = Path.Combine(s17In, $"R_{baseDt.AddMinutes(i):yyyyMMdd_HHmmss}_{i + 1:D2}.jpg");
+        using var img = new MagickImage($"xc:hsl({(i * 60) % 360},70%,48%)", 1920, 1080);
+        img.Format = MagickFormat.Jpg;
+        img.Quality = 90;
+        img.Write(p);
+    }
+
+    var q = new JobQueueManager(hwService);
+    var job = q.EnqueueNewJob(
+        sourceFolder: s17In,
+        outputFolder: s17Out,
+        qualityPresetId: "1080p60_8bit_mp4",
+        preferredEncoderId: "auto",
+        photoDurationSeconds: 1.5,
+        customMaxPartDurationSec: 4.2,
+        customMaxPartSizeBytes: BoxJob.DefaultMaxPartBytes,
+        cleanCacheOnComplete: true,
+        pauseAfterEachPart: false);
+
+    q.StartOrResumeQueue();
+    await q.WaitForIdleAsync();
+
+    Assert(job.Status == JobStatus.Completed && job.Parts.Count >= 3,
+        $"Stage 17 初始任務應完卷並產出至少 3 Parts，實際 Status={job.Status}, Parts={job.Parts.Count}");
+
+    // 17A：檢查單趟 -moov_size 合併產出之 MP4 盒狀結構（moov 必須嚴格位於 mdat 之前，符合 YouTube FastStart 且免二次重寫 SSD！）
+    PartResult p1 = job.Parts[0];
+    PartResult p2 = job.Parts[1];
+    PartResult p3 = job.Parts[^1];
+    AssertMp4MoovBeforeMdat(p2.VideoOutputPath);
+
+    // 17B：驗證純 C# 零子程序 MP4 時長解析器與 ffprobe 真實輸出誤差 < 0.005s
+    bool fastOk = SegmentTranscoderService.TryReadIsoBmffMaxDurationSeconds(p2.VideoOutputPath, out double fastDur);
+    Assert(fastOk && fastDur > 1.0, $"純 C# ISO-BMFF 時長解析失敗 ({p2.VideoOutputPath})");
+    var probeRes = await ProcessRunner.RunAsync(PortableEnvironment.FfprobePath, [
+        "-v", "quiet", "-print_format", "json", "-show_entries", "format=duration:stream=duration",
+        "-i", PortableEnvironment.ToFfmpegFileUrl(p2.VideoOutputPath)
+    ]);
+    Assert(probeRes.ExitCode == 0, "ffprobe 比對呼叫失敗");
+    using (JsonDocument doc = JsonDocument.Parse(probeRes.StandardOutput))
+    {
+        double ffprobeMax = 0;
+        if (doc.RootElement.TryGetProperty("format", out var fmt) &&
+            fmt.TryGetProperty("duration", out var dEl) &&
+            double.TryParse(dEl.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double fd))
+            ffprobeMax = Math.Max(ffprobeMax, fd);
+        foreach (var s in doc.RootElement.GetProperty("streams").EnumerateArray())
+        {
+            if (s.TryGetProperty("duration", out var sdEl) &&
+                double.TryParse(sdEl.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sd))
+                ffprobeMax = Math.Max(ffprobeMax, sd);
+        }
+        Assert(Math.Abs(fastDur - ffprobeMax) < 0.005,
+            $"純 C# 時長 ({fastDur:F6}s) 與 ffprobe ({ffprobeMax:F6}s) 誤差過大！");
+    }
+    Console.WriteLine($"  -> 17A/17B 單趟 -moov_size 快啟 (moov 位於 mdat 前) 與純 C# 零子程序時長解析 ({fastDur:F3}s) 100% 精準通過！");
+
+    // 17C：刪除已完卷任務中的 Part 2 主影片 -> 單獨呼叫 RequestRebuildSpecificPartAsync 重做 Part 2 -> 驗證 Part 1 與 Part 3 絲毫不動！
+    DateTime p1MtimeBefore = new FileInfo(p1.VideoOutputPath).LastWriteTimeUtc;
+    long p1SizeBefore = new FileInfo(p1.VideoOutputPath).Length;
+    DateTime p3MtimeBefore = new FileInfo(p3.VideoOutputPath).LastWriteTimeUtc;
+    long p3SizeBefore = new FileInfo(p3.VideoOutputPath).Length;
+
+    var (delOk, delMsg, _) = await q.DeleteLocalPartVideoKeepRecordsAsync(job.JobId, p2.PartNumber);
+    Assert(delOk && p2.LocalVideoDeletedByUser && !File.Exists(p2.VideoOutputPath), $"刪除 Part 2 失敗: {delMsg}");
+
+    var (rebOk, rebMsg) = await q.RequestRebuildSpecificPartAsync(job.JobId, p2.PartNumber);
+    Assert(rebOk, $"請求單獨重做 Part 2 失敗: {rebMsg}");
+    await q.WaitForIdleAsync();
+
+    Assert(job.RebuildingPartNumber == null && job.Status == JobStatus.Completed,
+        $"單獨重做 Part 2 後應自動恢復 Completed 狀態並清除重做旗標，實際 Status={job.Status}, Rebuild={job.RebuildingPartNumber}");
+    Assert(!p2.LocalVideoDeletedByUser && File.Exists(p2.VideoOutputPath) && File.Exists(p2.SrtSubtitlePath),
+        "重做完成後 Part 2 主影片與 .srt 必須重新產生且 LocalVideoDeletedByUser=false");
+    AssertMp4MoovBeforeMdat(p2.VideoOutputPath);
+    await VerifyVideoStreamDualDecodeAsync(p2.VideoOutputPath, 1920, 1080, "aac");
+
+    string rebuildSegDir = Path.Combine(PortableEnvironment.ResolveJobSegmentCacheDirectory(job), $"rebuild_p{p2.PartNumber:D4}");
+    Assert(!Directory.Exists(rebuildSegDir), "重做完成後必須立即清理隔離暫存目錄 rebuild_pXXXX");
+    Assert(new FileInfo(p1.VideoOutputPath).LastWriteTimeUtc == p1MtimeBefore && new FileInfo(p1.VideoOutputPath).Length == p1SizeBefore,
+        "單獨重做 Part 2 絕不可改動 Part 1！");
+    Assert(new FileInfo(p3.VideoOutputPath).LastWriteTimeUtc == p3MtimeBefore && new FileInfo(p3.VideoOutputPath).Length == p3SizeBefore,
+        "單獨重做 Part 2 絕不可改動 Part 3！");
+
+    // 17D：模擬 MOM 進行中暫停態（只完成 Part 1 並已刪檔，尚有後續 Pending）-> 單獨重做 Part 1 -> 必須只重做 Part 1 後安全暫停，再點繼續完成剩餘卷！
+    string s17dOut = Path.Combine(workRoot, "Stage17D_PausedRebuildOut");
+    Directory.CreateDirectory(s17dOut);
+    var q2 = new JobQueueManager(hwService);
+    var job2 = q2.EnqueueNewJob(s17In, s17dOut, "1080p60_8bit_mp4", "auto", 1.5, customMaxPartDurationSec: 4.2, cleanCacheOnComplete: true, pauseAfterEachPart: true);
+    q2.StartOrResumeQueue();
+    await q2.WaitForIdleAsync();
+    Assert(job2.Status == JobStatus.Paused && job2.Parts.Count == 1, $"預期暫停於 Part 1，實際 Status={job2.Status}, Parts={job2.Parts.Count}");
+
+    PartResult j2p1 = job2.Parts[0];
+    var (d2Ok, _, _) = await q2.DeleteLocalPartVideoKeepRecordsAsync(job2.JobId, 1);
+    Assert(d2Ok && !File.Exists(j2p1.VideoOutputPath), "應成功刪除暫停任務的 Part 1 影片");
+
+    var (r2Ok, r2Msg) = await q2.RequestRebuildSpecificPartAsync(job2.JobId, 1);
+    Assert(r2Ok, $"暫停態請求重做 Part 1 失敗: {r2Msg}");
+    await q2.WaitForIdleAsync();
+
+    Assert(job2.RebuildingPartNumber == null && job2.Status == JobStatus.Paused && job2.Parts.Count == 1,
+        $"暫停態單獨重做 Part 1 完成後應停住等待上傳（不得衝去跑後續卷），實際 Status={job2.Status}, Parts={job2.Parts.Count}");
+    Assert(!j2p1.LocalVideoDeletedByUser && File.Exists(j2p1.VideoOutputPath), "重做後的 Part 1 主影片必須已落地");
+    await VerifyVideoStreamDualDecodeAsync(j2p1.VideoOutputPath, 1920, 1080, "aac");
+    Console.WriteLine("  -> 17C/17D 已完卷刪檔單卷重做（不動他卷）與進行中暫停態單獨重做 Part 1（完卷即停不越界）100% 通過！");
+
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+    if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
+}
+
+static void AssertMp4MoovBeforeMdat(string mp4Path)
+{
+    using var fs = PortableEnvironment.OpenExtendedFileStream(mp4Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    Span<byte> hdr = stackalloc byte[16];
+    long pos = 0;
+    long moovPos = -1, mdatPos = -1;
+    while (pos + 8 <= fs.Length)
+    {
+        fs.Position = pos;
+        if (fs.Read(hdr[..8]) < 8) break;
+        uint sz32 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(hdr[..4]);
+        string boxType = Encoding.ASCII.GetString(hdr[4..8]);
+        long boxSz;
+        if (sz32 == 1)
+        {
+            if (fs.Read(hdr[8..16]) < 8) break;
+            boxSz = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(hdr[8..16]);
+        }
+        else if (sz32 == 0)
+        {
+            boxSz = fs.Length - pos;
+        }
+        else
+        {
+            boxSz = sz32;
+        }
+        if (boxType == "moov" && moovPos < 0) moovPos = pos;
+        if (boxType == "mdat" && mdatPos < 0) mdatPos = pos;
+        if (boxSz < 8) break;
+        pos += boxSz;
+    }
+    Assert(moovPos >= 0 && mdatPos >= 0 && moovPos < mdatPos,
+        $"MP4 ({mp4Path}) 的 moov ({moovPos}) 必須位於 mdat ({mdatPos}) 之前以達成單趟 FastStart！");
+}
+
+static async Task RunStage18ZeroSsdRamSegmentPipelineTestAsync(string workRoot, HardwareAcceleratorService hwService)
+{
+    string s18In = Path.Combine(workRoot, "Stage18_RamZeroSsdIn");
+    string s18SegDir = Path.Combine(workRoot, "Stage18_ZeroSsdSegDir");
+    string s18Out = Path.Combine(workRoot, "Stage18_ZeroSsdOut");
+    Directory.CreateDirectory(s18In);
+    Directory.CreateDirectory(s18SegDir);
+    Directory.CreateDirectory(s18Out);
+
+    // 準備真實混合素材：4 張照片 + 2 部真實影片 + 1 段真實 WAV 語音
+    for (int i = 0; i < 4; i++)
+    {
+        string p = Path.Combine(s18In, $"20260401_1000{i:D2}_photo.jpg");
+        using var img = new MagickImage($"xc:hsl({(i * 80) % 360},75%,45%)", 1920, 1080);
+        img.Format = MagickFormat.Jpg;
+        img.Quality = 90;
+        img.Write(p);
+    }
+
+    string vid1 = Path.Combine(s18In, "20260401_100100_vid1.mp4");
+    string vid2 = Path.Combine(s18In, "20260401_100200_vid2.mp4");
+    foreach (string vp in new[] { vid1, vid2 })
+    {
+        var rv = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-t", "1.5", "-i", "testsrc2=s=1920x1080:r=60",
+            "-f", "lavfi", "-t", "1.5", "-i", "sine=frequency=520:sample_rate=48000",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", vp
+        ]);
+        Assert(rv.ExitCode == 0, $"建立 Stage 18 測試影片失敗: {rv.StandardError}");
+    }
+
+    string aud1 = Path.Combine(s18In, "20260401_100300_voice.wav");
+    var ra = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "1.2", "-i", "sine=frequency=660:sample_rate=16000",
+        "-c:a", "pcm_s16le", "-ar", "16000", "-ac", "1", aud1
+    ]);
+    Assert(ra.ExitCode == 0, $"建立 Stage 18 測試語音失敗: {ra.StandardError}");
+
+    var hwSummary = await hwService.GetCapabilitiesAsync(forceReprobe: false);
+    var preset = QualityPreset.GetByIdOrDefault("1080p60_8bit_mp4");
+    var encoder = hwService.SelectBestEncoder(hwSummary, preset, "auto");
+    bool use10Bit = preset.Use10Bit && encoder.Supports10BitForPreset(preset);
+    var scanner = new MediaScannerService();
+    var scanned = await scanner.ScanFolderAsync(s18In, 36000);
+    Assert(scanned.Count == 7, $"Stage 18 預期掃描 7 筆混合素材，實際 {scanned.Count}");
+
+    var transcoder = new SegmentTranscoderService();
+    string targetPixFmt = SegmentTranscoderService.GetTargetPixelFormat(encoder, use10Bit);
+    int frameBytes = (int)PhotoDecoderService.ComputeRawYuvFrameByteLength(preset.Width, preset.Height, targetPixFmt);
+
+    // 18A：驗證照片熱啟動批次 + 影片 + 錄音 + 共用靜音模板「100% 零 SSD 中繼檔」直入 RamSegmentStore！
+    using var rawPool = new RawFrameMemoryPool(frameBytes, 128L * 1024L * 1024L);
+    using var ramStore = RamSegmentStore.CreateWithCustomBudget(512L * 1024L * 1024L, minHeadroomBytes: 256L * 1024L * 1024L);
+    Assert(ramStore != null, "RamSegmentStore 本機 HTTP 媒體伺服器必須成功啟動");
+
+    string? silentUrl = await transcoder.EnsureSharedSilentAudioAsync(preset, 1.5, s18SegDir, CancellationToken.None, ramStore);
+    Assert(!string.IsNullOrEmpty(silentUrl) && silentUrl.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase),
+        $"共用靜音模板必須直存 RAM HTTP URL，實際={silentUrl}");
+    Assert(Directory.GetFiles(s18SegDir).Length == 0, "產生共用靜音模板不應在 SSD 建立任何檔案！");
+
+    // 4 張照片熱啟動批次轉碼 -> 全部進 RAM、0 檔案落盤
+    var photoItems = scanned.Where(x => x.Kind == MediaKind.Photo).ToList();
+    var preparedBatch = photoItems.Select(pi =>
+        transcoder.PrepareWorkItemOnCpu(pi, preset, encoder, use10Bit, s18SegDir, scratchDir: null, CancellationToken.None, rawPool, ramStore)).ToList();
+    var batchOutcomes = await transcoder.TryTranscodePhotoBatchAsync(
+        preparedBatch, preset, encoder, use10Bit, 1.5, s18SegDir, silentUrl, 2, CancellationToken.None, ramStore);
+    Assert(batchOutcomes != null && batchOutcomes.Count == 4, "4 張照片純 RAM 熱啟動批次必須全部成功");
+    for (int i = 0; i < 4; i++)
+    {
+        Assert(batchOutcomes![i].StoredInRam && ramStore!.ContainsSegment(batchOutcomes[i].SegmentFileName),
+            $"第 {i} 張照片切片必須常駐於 RAM");
+        photoItems[i].SegmentFileName = batchOutcomes[i].SegmentFileName;
+        photoItems[i].EncodedSizeBytes = batchOutcomes[i].EncodedSizeBytes;
+        photoItems[i].EncodedDurationSeconds = batchOutcomes[i].EncodedDurationSeconds;
+        photoItems[i].Status = SegmentStatus.Completed;
+        Assert(batchOutcomes[i].EncodedDurationSeconds is >= 1.3 and <= 1.8,
+            $"純 C# 解析 RAM fMP4 照片時長應為 ~1.5s，實際={batchOutcomes[i].EncodedDurationSeconds:F3}s");
+    }
+    Assert(Directory.GetFiles(s18SegDir).Length == 0, $"4 張照片批次完成後 s18SegDir 必須為 0 檔案，實際={string.Join(",", Directory.GetFiles(s18SegDir))}");
+
+    // 1 部影片直入 RAM -> 0 檔案落盤
+    var videoItems = scanned.Where(x => x.Kind == MediaKind.Video).ToList();
+    var vidRamOutcome = await transcoder.TranscodeItemAsync(
+        videoItems[0], preset, encoder, use10Bit, 1.5, s18SegDir, CancellationToken.None,
+        rawFrameMemoryPool: rawPool, ramStore: ramStore);
+    Assert(vidRamOutcome.StoredInRam && ramStore!.ContainsSegment(vidRamOutcome.SegmentFileName), "影片切片必須常駐 RAM 零落地");
+    Assert(vidRamOutcome.EncodedDurationSeconds is >= 1.3 and <= 1.9, $"RAM 影片時長應為 ~1.5s，實際={vidRamOutcome.EncodedDurationSeconds:F3}s");
+    videoItems[0].SegmentFileName = vidRamOutcome.SegmentFileName;
+    videoItems[0].EncodedSizeBytes = vidRamOutcome.EncodedSizeBytes;
+    videoItems[0].EncodedDurationSeconds = vidRamOutcome.EncodedDurationSeconds;
+    videoItems[0].Status = SegmentStatus.Completed;
+    Assert(Directory.GetFiles(s18SegDir).Length == 0, "影片轉碼完成後 s18SegDir 必須仍為 0 檔案！");
+
+    // 1 段錄音直入 RAM -> 0 檔案落盤
+    var audioItem = scanned.First(x => x.Kind == MediaKind.Audio);
+    var audRamOutcome = await transcoder.TranscodeItemAsync(
+        audioItem, preset, encoder, use10Bit, 1.5, s18SegDir, CancellationToken.None,
+        rawFrameMemoryPool: rawPool, ramStore: ramStore);
+    Assert(audRamOutcome.StoredInRam && ramStore!.ContainsSegment(audRamOutcome.SegmentFileName), "錄音切片必須常駐 RAM 零落地");
+    audioItem.SegmentFileName = audRamOutcome.SegmentFileName;
+    audioItem.EncodedSizeBytes = audRamOutcome.EncodedSizeBytes;
+    audioItem.EncodedDurationSeconds = audRamOutcome.EncodedDurationSeconds;
+    audioItem.Status = SegmentStatus.Completed;
+    Assert(Directory.GetFiles(s18SegDir).Length == 0, "錄音轉碼完成後 s18SegDir 必須仍為 0 檔案！");
+    Console.WriteLine($"  -> 18A 驗證通過：4 張批次照片 + 1 部影片 + 1 段錄音 + 靜音模板全程 0 Bytes 落盤（共省下 {ramStore!.TotalSavedSsdWriteBytes / 1_000_000.0:F2} MB SSD 中繼寫入）！");
+
+    // 18B：刻意將第 2 部影片編到磁碟（模擬既有歷史磁碟切片），再與 RAM 內 6 個切片混合單趟 -moov_size 合併，嚴格雙解碼驗證！
+    var vidDiskOutcome = await transcoder.TranscodeItemAsync(
+        videoItems[1], preset, encoder, use10Bit, 1.5, s18SegDir, CancellationToken.None,
+        rawFrameMemoryPool: rawPool, ramStore: null);
+    Assert(!vidDiskOutcome.StoredInRam && File.Exists(Path.Combine(s18SegDir, vidDiskOutcome.SegmentFileName)), "模擬既有磁碟切片必須落地");
+    videoItems[1].SegmentFileName = vidDiskOutcome.SegmentFileName;
+    videoItems[1].EncodedSizeBytes = vidDiskOutcome.EncodedSizeBytes;
+    videoItems[1].EncodedDurationSeconds = vidDiskOutcome.EncodedDurationSeconds;
+    videoItems[1].Status = SegmentStatus.Completed;
+
+    var fakeJob = new BoxJob
+    {
+        Title = "Stage18_MixedRamDisk",
+        SourceFolderPath = s18In,
+        OutputFolderPath = s18Out,
+        QualityPresetId = preset.Id,
+        Items = scanned
+    };
+    var splitter = new PartSplitterAndChapterService();
+    var mixedParts = await splitter.AssembleAllPartsAsync(fakeJob, preset, s18SegDir, progress: null, CancellationToken.None, null, ramStore);
+    Assert(mixedParts.Count == 1 && File.Exists(mixedParts[0].VideoOutputPath), "磁碟+RAM 混合單趟合併必須產出 1 部完整箱子");
+    AssertMp4MoovBeforeMdat(mixedParts[0].VideoOutputPath);
+    await VerifyVideoStreamDualDecodeAsync(mixedParts[0].VideoOutputPath, 1920, 1080, "aac");
+    Console.WriteLine($"  -> 18B 磁碟+RAM 混合直出單趟 -moov_size 封裝（總長 {mixedParts[0].TotalDurationSeconds:F2}s，CPU+D3D11VA 雙解碼 0 錯誤）100% 通過！");
+
+    // 18C：完整 JobQueueManager 實測「RAM 達水位自動直出成卷 (DirectMergeWhenRamFull = true)」：
+    // 建立 4 部高熵動態雜訊影片 (每部約 8~10 MB) + 4 張照片 + 1 段錄音，設定 16 MiB 測試預算（水位 12.8 MiB，單卷上限維持 250 GB），
+    // 確保中途必達 RAM 水位並自動由記憶體直接無損封裝出 >=2 卷 Part 且全數雙解碼 0 錯誤！
+    string s18cIn = Path.Combine(workRoot, "Stage18C_RamAutoDirectMergeIn");
+    string s18cOut = Path.Combine(workRoot, "Stage18C_RamAutoDirectMergeOut");
+    Directory.CreateDirectory(s18cIn);
+    Directory.CreateDirectory(s18cOut);
+    foreach (string f in Directory.GetFiles(s18In, "*.jpg"))
+    {
+        File.Copy(f, Path.Combine(s18cIn, Path.GetFileName(f)), overwrite: true);
+    }
+    File.Copy(aud1, Path.Combine(s18cIn, Path.GetFileName(aud1)), overwrite: true);
+    foreach (string extraName in new[] { "20260401_100100_v1.mp4", "20260401_100130_v2.mp4", "20260401_100200_v3.mp4", "20260401_100230_v4.mp4" })
+    {
+        var rExtra = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-t", "2.0", "-i", "testsrc2=s=1920x1080:r=60,noise=alls=45:allf=t+u",
+            "-f", "lavfi", "-t", "2.0", "-i", "sine=frequency=580:sample_rate=48000",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", Path.Combine(s18cIn, extraName)
+        ]);
+        Assert(rExtra.ExitCode == 0, $"建立 Stage 18C 測試影片失敗: {rExtra.StandardError}");
+    }
+
+    var q = new JobQueueManager(hwService)
+    {
+        TestRamStoreCustomBudgetBytes = 16L * 1024L * 1024L // 16 MiB 預算 (水位 12.8 MiB)
+    };
+    bool sawRamDirectMergeLog = false;
+    var s18cLogs = new List<string>();
+    q.LogEmitted += line =>
+    {
+        s18cLogs.Add(line);
+        if (line.Contains("RAM直出成卷", StringComparison.Ordinal))
+            sawRamDirectMergeLog = true;
+    };
+
+    var job18c = q.EnqueueNewJob(
+        s18cIn, s18cOut, "2k60_8bit_mp4", "auto", 2.0,
+        customMaxPartDurationSec: BoxJob.DefaultMaxPartSeconds,
+        customMaxPartSizeBytes: BoxJob.DefaultMaxPartBytes,
+        cleanCacheOnComplete: true,
+        pauseAfterEachPart: false,
+        directMergeWhenRamFull: true);
+
+    q.StartOrResumeQueue();
+    await q.WaitForIdleAsync();
+    long totalEncoded18c = job18c.Items.Sum(i => i.EncodedSizeBytes);
+    Assert(job18c.Status == JobStatus.Completed && job18c.FailedItems == 0 && job18c.CompletedItems == 9,
+        $"Stage 18C 任務必須 100% 完成，實際 Status={job18c.Status}, Completed={job18c.CompletedItems}, Err={job18c.LastError}");
+    Assert(job18c.Parts.Count >= 2 && sawRamDirectMergeLog,
+        $"Stage 18C 必須在單卷 250GB 上限未滿前因 RAM 水位自動直出成卷（>=2 Parts），實際 Parts={job18c.Parts.Count}, sawLog={sawRamDirectMergeLog}, totalEncoded={totalEncoded18c / 1_000_000.0:F2}MB\nLogs:\n{string.Join("\n", s18cLogs)}");
+    var ramSnapAfter = q.GetRamCacheStatusSnapshot();
+    Assert(ramSnapAfter.TotalSavedSsdWriteBytes > 0, "Stage 18C 必須累計真實省下的 SSD 寫入位元組");
+    foreach (PartResult pr in job18c.Parts)
+    {
+        AssertMp4MoovBeforeMdat(pr.VideoOutputPath);
+        await VerifyVideoStreamDualDecodeAsync(pr.VideoOutputPath, 2560, 1440, "aac");
+    }
+    Console.WriteLine($"  -> 18C JobQueueManager 極致大記憶體模式通過：產出 {job18c.Parts.Count} 卷（RAM 滿水位自動直出觸發={sawRamDirectMergeLog}，總計省下 {ramSnapAfter.TotalSavedSsdWriteBytes / 1_000_000.0:F2} MB SSD 寫入），全數雙解碼 0 錯誤！");
+
+    // 18D：驗證進行中按「暫停」時，常駐 RAM 的已完成切片自動安全順序落盤，點擊「繼續」直接接續並無損完成（零重轉、零損毀）！
+    string s18dOut = Path.Combine(workRoot, "Stage18D_PauseFlushResumeOut");
+    Directory.CreateDirectory(s18dOut);
+    var qPause = new JobQueueManager(hwService)
+    {
+        TestRamStoreCustomBudgetBytes = 512L * 1024L * 1024L
+    };
+    bool sawPauseFlushLog = false;
+    var pauseTriggered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var job18d = qPause.EnqueueNewJob(s18In, s18dOut, "1080p60_8bit_mp4", "auto", 1.5, cleanCacheOnComplete: true, pauseAfterEachPart: false, directMergeWhenRamFull: true);
+    qPause.LogEmitted += line =>
+    {
+        if (line.Contains("暫停安全落盤完成", StringComparison.Ordinal))
+            sawPauseFlushLog = true;
+    };
+    qPause.StateChanged += () =>
+    {
+        if (job18d.CompletedItems >= 2 && job18d.CompletedItems < job18d.TotalItems)
+            pauseTriggered.TrySetResult();
+    };
+    qPause.StartOrResumeQueue();
+    await Task.WhenAny(pauseTriggered.Task, Task.Delay(15000));
+    await qPause.PauseQueueAsync();
+    if (job18d.Status == JobStatus.Paused && job18d.CompletedItems > 0)
+    {
+        string segDir18d = PortableEnvironment.ResolveJobSegmentCacheDirectory(job18d);
+        int diskSegsAfterPause = Directory.Exists(segDir18d) ? Directory.GetFiles(segDir18d, "seg_*.mp4").Length : 0;
+        Assert(diskSegsAfterPause >= job18d.CompletedItems,
+            $"暫停後 RAM 中已完成切片必須安全落盤至磁碟，預期 >={job18d.CompletedItems}，實際 {diskSegsAfterPause}");
+        await qPause.StartOrResumeQueueAsync();
+        await qPause.WaitForIdleAsync();
+    }
+    Assert(job18d.Status == JobStatus.Completed && job18d.CompletedItems == 7 && job18d.FailedItems == 0,
+        $"Stage 18D 暫停落盤續傳後必須 100% 完成，實際 Status={job18d.Status}, Completed={job18d.CompletedItems}");
+    foreach (PartResult pr in job18d.Parts)
+    {
+        AssertMp4MoovBeforeMdat(pr.VideoOutputPath);
+        await VerifyVideoStreamDualDecodeAsync(pr.VideoOutputPath, 1920, 1080, "aac");
+    }
+    Console.WriteLine($"  -> 18D 暫停安全落盤與續傳驗證通過（觸發落盤={sawPauseFlushLog}，續傳封裝雙解碼 0 錯誤）！");
+
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+    if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
+}
+
+static async Task RunStage19NativeVirtualMemoryAndDeadlockImmunityTestAsync(string workRoot, HardwareAcceleratorService hwService)
+{
+    // 19A：驗證 Windows Commit Charge 雙重守門 + Win32 VirtualAlloc/VirtualFree 免 GC 瞬間歸還 PrivateMemorySize64（根治 99 GB LOH 膨脹！）
+    var detailedMem = PortableEnvironment.GetDetailedSystemMemoryStatusBytes();
+    var safeMem = PortableEnvironment.GetSystemMemoryStatusBytes();
+    Assert(detailedMem.TotalPhysicalBytes > 0 && detailedMem.AvailablePhysicalBytes > 0 &&
+           detailedMem.TotalCommitBytes >= detailedMem.TotalPhysicalBytes && detailedMem.AvailableCommitBytes > 0,
+        $"系統詳細記憶體探測異常: Phys={detailedMem.AvailablePhysicalBytes}/{detailedMem.TotalPhysicalBytes}, Commit={detailedMem.AvailableCommitBytes}/{detailedMem.TotalCommitBytes}");
+    long expectedMinAvail = Math.Min(detailedMem.AvailablePhysicalBytes, detailedMem.AvailableCommitBytes);
+    Assert(Math.Abs(safeMem.AvailablePhysicalBytes - expectedMinAvail) < 512L * 1024L * 1024L,
+        $"GetSystemMemoryStatusBytes 必須同時受制於實體可用與 Windows Commit 可用下限！");
+
+    using var emptyHighHeadroomStore = RamSegmentStore.CreateWithCustomBudget(64L * 1024L * 1024L, minHeadroomBytes: 100L * 1024L * 1024L * 1024L * 1024L);
+    Assert(emptyHighHeadroomStore != null && !emptyHighHeadroomStore.IsHighWatermarkReached,
+        "當 RAM 暫存池為空時，IsHighWatermarkReached 必須永遠為 false（不可空轉 30 秒等待）！");
+
+    using (var vmStore = RamSegmentStore.CreateWithCustomBudget(512L * 1024L * 1024L, minHeadroomBytes: 128L * 1024L * 1024L))
+    {
+        Assert(vmStore != null, "19A RamSegmentStore 建立失敗");
+        using var curProc = Process.GetCurrentProcess();
+        curProc.Refresh();
+        long baselinePriv = curProc.PrivateMemorySize64;
+
+        byte[] patternChunk = new byte[4 * 1024 * 1024];
+        for (int i = 0; i < patternChunk.Length; i += 4096)
+            patternChunk[i] = (byte)((i / 4096) & 0xFF);
+
+        const int segCount = 8;
+        const int segSize = 32 * 1024 * 1024; // 8 × 32 MiB = 256 MiB
+        for (int s = 0; s < segCount; s++)
+        {
+            using var ms = new MemoryStream(segSize);
+            for (int c = 0; c < segSize / patternChunk.Length; c++)
+                ms.Write(patternChunk, 0, patternChunk.Length);
+            ms.Position = 0;
+
+            var cap = await vmStore!.CaptureStreamToRamOrSpillAsync(ms, spillDiskPath: null, CancellationToken.None, allowSpillToDisk: false);
+            Assert(cap.RamBlob != null && cap.TotalBytes == segSize, $"19A 第 {s} 塊原生記憶體配置失敗");
+            vmStore.PutSegment($"vm_seg_{s:D2}.mp4", cap.RamBlob!, alreadyReserved: true);
+        }
+
+        curProc.Refresh();
+        long peakPriv = curProc.PrivateMemorySize64;
+        long deltaAlloc = peakPriv - baselinePriv;
+        Assert(deltaAlloc >= 200L * 1024L * 1024L,
+            $"19A 配置 256 MiB 後 PrivateMemorySize64 應顯著上升 (>=200 MiB)，實際僅增加 {deltaAlloc / (1024.0 * 1024.0):F1} MiB");
+
+        // 逐一 RemoveSegment（刻意不呼叫 GC.Collect！驗證 Win32 VirtualFree 瞬間將 Private Bytes 歸還 Windows 核心）
+        for (int s = 0; s < segCount; s++)
+            vmStore!.RemoveSegment($"vm_seg_{s:D2}.mp4");
+
+        curProc.Refresh();
+        long afterFreePriv = curProc.PrivateMemorySize64;
+        long deltaFreed = peakPriv - afterFreePriv;
+        Assert(vmStore!.UsedBytes == 0 && vmStore.SegmentCount == 0,
+            $"19A 清除後 UsedBytes 必須歸零，實際 {vmStore.UsedBytes}");
+        Assert(deltaFreed >= 200L * 1024L * 1024L,
+            $"19A 移除 256 MiB 後（零 GC）VirtualFree 必須瞬間退還 >=200 MiB Private Bytes 給 Windows，實際僅退還 {deltaFreed / (1024.0 * 1024.0):F1} MiB！");
+        Console.WriteLine($"  -> 19A Win32 VirtualAlloc/VirtualFree 驗證通過：配置 +{deltaAlloc / (1024.0 * 1024.0):F1} MiB -> 免 GC 瞬間退還 -{deltaFreed / (1024.0 * 1024.0):F1} MiB Commit 給 Windows（AvailPhys={detailedMem.AvailablePhysicalBytes / (1024.0 * 1024.0 * 1024.0):F1} GiB / AvailCommit={detailedMem.AvailableCommitBytes / (1024.0 * 1024.0 * 1024.0):F1} GiB）！");
+    }
+
+    // 19B：驗證 ProcessRunner 雙向匿名管線 (pipe:0 + pipe:1) 於讀取端拋出 InsufficientMemoryException 時絕不死鎖，且即刻清除 ffmpeg 子程序！
+    using (var tinyStore = RamSegmentStore.CreateWithCustomBudget(4L * 1024L * 1024L, minHeadroomBytes: 128L * 1024L * 1024L))
+    {
+        Assert(tinyStore != null, "19B tinyStore 建立失敗");
+        var beforeFfmpegPids = Process.GetProcessesByName("ffmpeg").Select(p => p.Id).ToHashSet();
+
+        int frameW = 1920, frameH = 1080;
+        byte[] rawFrame = new byte[frameW * frameH * 3 / 2]; // nv12 3.11 MB/frame
+        RandomNumberGenerator.Fill(rawFrame); // 高熵雜訊確保壓縮後迅速突破 4 MiB 上限
+
+        var pipeArgs = new List<string>
+        {
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "rawvideo", "-pix_fmt", "nv12", "-s", $"{frameW}x{frameH}", "-framerate", "30",
+            "-i", "pipe:0",
+            "-frames:v", "240",
+            "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "80M", "-minrate", "80M", "-maxrate", "80M", "-bufsize", "16M",
+            "-f", "mp4", "-movflags", "+frag_keyframe+delay_moov+default_base_moof", "pipe:1"
+        };
+
+        var swDeadlock = Stopwatch.StartNew();
+        bool caughtInsufficientMem = false;
+        try
+        {
+            await ProcessRunner.RunWithBinaryOutputAsync(
+                PortableEnvironment.FfmpegPath,
+                pipeArgs,
+                readBinaryStdOutAsync: (stdOut, tok) => tinyStore!.CaptureStreamToRamOrSpillAsync(stdOut, spillDiskPath: null, tok, allowSpillToDisk: false),
+                writeStdInAsync: async (stdIn, tok) =>
+                {
+                    for (int f = 0; f < 240; f++)
+                    {
+                        tok.ThrowIfCancellationRequested();
+                        await stdIn.WriteAsync(rawFrame, tok);
+                    }
+                },
+                cancellationToken: CancellationToken.None,
+                timeoutMs: 30000);
+        }
+        catch (InsufficientMemoryException)
+        {
+            caughtInsufficientMem = true;
+        }
+        swDeadlock.Stop();
+
+        Assert(caughtInsufficientMem, "19B 雙向管線超出 RAM 上限時必須即時回拋 InsufficientMemoryException！");
+        Assert(swDeadlock.Elapsed.TotalSeconds < 10.0,
+            $"19B 雙向管線中止耗時過長 ({swDeadlock.Elapsed.TotalSeconds:F2}s)，疑似未即刻中止卡死！");
+
+        await Task.Delay(250);
+        var leakedFfmpegPids = Process.GetProcessesByName("ffmpeg")
+            .Select(p => p.Id)
+            .Where(pid => !beforeFfmpegPids.Contains(pid))
+            .ToList();
+        Assert(leakedFfmpegPids.Count == 0, $"19B 偵測到殘留未結束之 ffmpeg 子程序 PID: {string.Join(",", leakedFfmpegPids)}");
+        Assert(tinyStore!.UsedBytes == 0, $"19B 中止後 tinyStore 必須歸還所有已配額原生記憶體，實際殘留 {tinyStore.UsedBytes} bytes");
+        Console.WriteLine($"  -> 19B 雙向 Pipe 故障防死鎖驗證通過：於 {swDeadlock.ElapsedMilliseconds} ms 內瞬間中止並清除 ffmpeg（0 殘留程序、0 記憶體洩漏）！");
+    }
+
+    // 19C：驗證高並行 HTTP 206 Range 讀取中同步 RemoveSegment / Dispose（原子參考計數防 Use-After-Free）
+    using (var raceStore = RamSegmentStore.CreateWithCustomBudget(128L * 1024L * 1024L, minHeadroomBytes: 128L * 1024L * 1024L))
+    {
+        Assert(raceStore != null, "19C raceStore 建立失敗");
+        const int blobSize = 24 * 1024 * 1024;
+        byte[] srcData = new byte[blobSize];
+        RandomNumberGenerator.Fill(srcData);
+        string expectedHash = Convert.ToHexString(SHA256.HashData(srcData));
+
+        using (var ms = new MemoryStream(srcData, writable: false))
+        {
+            var cap = await raceStore!.CaptureStreamToRamOrSpillAsync(ms, null, CancellationToken.None, allowSpillToDisk: false);
+            Assert(cap.RamBlob != null, "19C 建置 24 MiB 測試區塊失敗");
+            raceStore.PutSegment("seg_race.mp4", cap.RamBlob!, alreadyReserved: true);
+        }
+
+        string url = raceStore!.BuildSegmentHttpUrl("seg_race.mp4");
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+
+        int intactReads = 0;
+        using var allHeadersReceived = new CountdownEvent(4);
+        var readerTasks = Enumerable.Range(0, 4).Select(async rIdx =>
+        {
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            resp.EnsureSuccessStatusCode();
+            allHeadersReceived.Signal();
+            // 故意等主執行緒呼叫 RemoveSegment，測試在底層字典項目已移除後仍持有原子參考計數安全讀完所有 24 MiB！
+            await Task.Delay(30);
+            byte[] got = await resp.Content.ReadAsByteArrayAsync();
+            string gotHash = Convert.ToHexString(SHA256.HashData(got));
+            Assert(gotHash == expectedHash, $"19C 讀取執行緒 {rIdx} 資料雜湊不符（發生撕裂或提早釋放）！");
+            Interlocked.Increment(ref intactReads);
+        }).ToArray();
+
+        Assert(allHeadersReceived.Wait(TimeSpan.FromSeconds(5)), "19C 4 路 HTTP 讀取端未在 5 秒內取得 200 OK 標頭！");
+        raceStore.RemoveSegment("seg_race.mp4");
+        await Task.WhenAll(readerTasks);
+        Assert(intactReads == 4, $"19C 必須 4 路讀取端皆完整讀完並通過 SHA-256，實際僅 {intactReads} 路");
+        Assert(raceStore.UsedBytes == 0 && raceStore.SegmentCount == 0,
+            $"19C 並行移除後 UsedBytes 必須為 0，實際 {raceStore.UsedBytes}");
+        Console.WriteLine($"  -> 19C 並行 HTTP 串流 + 串流中同步 RemoveSegment 原子參考計數驗證通過（{intactReads}/4 路完整 SHA-256 驗證通過、0 崩潰、0 洩漏）！");
+    }
+
+    // 19D：驗證關閉「RAM 滿即直出成卷」(DirectMergeWhenRamFull=false) 時，RAM 觸頂自動順序落盤並 VirtualFree，最終仍無損湊成單一完整 Part！
+    string s19dIn = Path.Combine(workRoot, "Stage19D_SpillModeIn");
+    string s19dOut = Path.Combine(workRoot, "Stage19D_SpillModeOut");
+    Directory.CreateDirectory(s19dIn);
+    Directory.CreateDirectory(s19dOut);
+
+    DateTime t19 = new(2026, 6, 1, 9, 0, 0);
+    // 建立 4 段 1080p60 高雜訊動態影片 + 2 張照片，配合 2K60 40Mbps 規格確保單段約 6~8 MiB，突破 16 MiB 預算 (水位 12.8 MiB) 後必然觸發「RAM 滿載順序落盤」並即時 VirtualFree！
+    for (int v = 0; v < 4; v++)
+    {
+        string vp = Path.Combine(s19dIn, $"{t19.AddMinutes(v):yyyyMMdd_HHmmss}_spill_vid_{v:D2}.mp4");
+        var r19v = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-t", "2.0", "-i", "testsrc2=s=1920x1080:r=60,noise=alls=45:allf=t+u",
+            "-f", "lavfi", "-t", "2.0", "-i", $"sine=frequency={440 + v * 110}:sample_rate=48000",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", vp
+        ]);
+        Assert(r19v.ExitCode == 0, $"19D 產生測試影片失敗: {r19v.StandardError}");
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        string p = Path.Combine(s19dIn, $"{t19.AddMinutes(4 + i):yyyyMMdd_HHmmss}_spill_pic_{i:D2}.jpg");
+        using var img = new MagickImage("plasma:fractal", 2560, 1440);
+        img.Format = MagickFormat.Jpg;
+        img.Quality = 95;
+        img.Write(p);
+    }
+
+    var qSpill = new JobQueueManager(hwService)
+    {
+        TestRamStoreCustomBudgetBytes = 16L * 1024L * 1024L // 16 MiB 預算（12.8 MiB 水位）強制觸發 RAM 滿載順序落盤！
+    };
+    bool sawSpillLog = false;
+    var s19Logs = new List<string>();
+    qSpill.LogEmitted += line =>
+    {
+        lock (s19Logs) s19Logs.Add(line);
+        if (line.Contains("RAM 滿載順序落盤", StringComparison.Ordinal))
+            sawSpillLog = true;
+    };
+
+    var job19d = qSpill.EnqueueNewJob(
+        s19dIn, s19dOut, "2k60_8bit_mp4", "auto", 2.0,
+        cleanCacheOnComplete: true, pauseAfterEachPart: false, directMergeWhenRamFull: false);
+    qSpill.StartOrResumeQueue();
+    await qSpill.WaitForIdleAsync();
+
+    string failedDetail = string.Join(" | ", job19d.Items.Where(x => x.Status != SegmentStatus.Completed).Select(x => $"{x.FileName}:{x.Status}:{x.ErrorMessage}"));
+    Assert(job19d.Status == JobStatus.Completed && job19d.CompletedItems == 6 && job19d.FailedItems == 0,
+        $"19D DirectMergeWhenRamFull=false 任務必須 100% 完成，實際 Status={job19d.Status}, Completed={job19d.CompletedItems}, Failed={job19d.FailedItems}, Detail={failedDetail}, Logs={string.Join(" // ", s19Logs.TakeLast(10))}");
+    Assert(sawSpillLog, "19D 在 8 MiB RAM 上限且關閉直出成卷時，必須確實觸發「RAM 滿載順序落盤」！");
+    Assert(job19d.Parts.Count == 1,
+        $"19D 關閉 RAM 滿即成卷後必須完整合併為 1 卷（不可提前碎切），實際產出 {job19d.Parts.Count} 卷");
+    AssertMp4MoovBeforeMdat(job19d.Parts[0].VideoOutputPath);
+    await VerifyVideoStreamDualDecodeAsync(job19d.Parts[0].VideoOutputPath, 2560, 1440, "aac");
+    Console.WriteLine($"  -> 19D 關閉 RAM 滿即成卷之順序落盤＋湊滿單卷模式通過（觸發順序落盤={sawSpillLog}，完整合併為 1 卷且雙解碼 0 錯誤）！");
+
     if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
     if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
     if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);

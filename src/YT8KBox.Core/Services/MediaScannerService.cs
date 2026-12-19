@@ -1557,15 +1557,17 @@ public sealed partial class MediaScannerService
 
         double bestDur = Math.Max(formatDuration, Math.Max(videoStreamDuration, audioStreamDuration));
 
-        // 關鍵防護：家用 DVD 錄影機 .VOB 常於章節邊界將 PTS 歸零導致 ffprobe (last_pts - first_pts) 誤報為 0.09s！
-        // 若檔案體積推算平均碼率超出物理極限 (>40 Mbps MPEG-PS 或 >50MB 卻報 <1s)，捨棄誤判時長改由轉碼完成後精準量測！
+        // 關鍵防護：家用 DVD 錄影機 .VOB 常於章節邊界將 PTS 歸零（誤報 0.09s）或發生 33-bit PTS 溢位回繞（2^33/90000 ≈ 26.5 小時，使 1GB VOB 誤切 16 份重複片段）！
+        // 若檔案體積推算平均碼率超出合理物理範圍（>40 Mbps 或 >50MB 報 <1s，抑或光碟 MPEG-PS 報 >2 小時卻低於 250 kbps），捨棄誤判時長改由轉碼完成後精準量測！
         if (bestDur > 0 && item.Kind == MediaKind.Video && item.SourceFileSizeBytes > 10L * 1024L * 1024L)
         {
             double impliedBps = (item.SourceFileSizeBytes * 8.0) / bestDur;
             if ((isMpegPsOrDiscVideo && impliedBps > 40_000_000.0) ||
+                (isMpegPsOrDiscVideo && bestDur > 7200.0 && impliedBps < 250_000.0) ||
                 (bestDur < 1.0 && item.SourceFileSizeBytes > 50L * 1024L * 1024L))
             {
                 bestDur = 0;
+                item.VideoStreamDurationSeconds = null;
             }
         }
 

@@ -20,8 +20,21 @@ namespace YT8KBox.Core.Services;
 /// </summary>
 public sealed class PhotoDecoderService
 {
-    private static readonly SemaphoreSlim GiantPhotoGate = new(1, 1);
+    private static readonly SemaphoreSlim GiantPhotoGate = CreateAdaptiveGiantPhotoGate();
     private static int _limitsInitialized;
+    private static int _activePhotoWorkerBudget = 1;
+
+    private static SemaphoreSlim CreateAdaptiveGiantPhotoGate()
+    {
+        var (totalPhys, _) = PortableEnvironment.GetSystemMemoryStatusBytes();
+        int maxConcurrent = totalPhys switch
+        {
+            >= 64L * 1024L * 1024L * 1024L => 4,
+            >= 24L * 1024L * 1024L * 1024L => 2,
+            _ => 1
+        };
+        return new SemaphoreSlim(maxConcurrent, maxConcurrent);
+    }
 
     private static readonly HashSet<string> RawExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -47,6 +60,7 @@ public sealed class PhotoDecoderService
         try
         {
             int workers = Math.Max(1, concurrentPhotoWorkers);
+            Volatile.Write(ref _activePhotoWorkerBudget, workers);
             int threadsPerWorker = Math.Clamp(Environment.ProcessorCount / workers, 1, 6);
             ResourceLimits.Thread = (ulong)threadsPerWorker;
         }
@@ -63,23 +77,291 @@ public sealed class PhotoDecoderService
 
         try
         {
-            ulong totalMem = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes > 0
-                ? (ulong)GC.GetGCMemoryInfo().TotalAvailableMemoryBytes
-                : 16UL * 1024 * 1024 * 1024;
+            var (sysTotal, _) = PortableEnvironment.GetSystemMemoryStatusBytes();
+            ulong totalMem = sysTotal > 0
+                ? (ulong)sysTotal
+                : (GC.GetGCMemoryInfo().TotalAvailableMemoryBytes > 0
+                    ? (ulong)GC.GetGCMemoryInfo().TotalAvailableMemoryBytes
+                    : 16UL * 1024 * 1024 * 1024);
 
-            // 限制 Magick 像素快取與解壓炸彈上限，相容 4GB/8GB 輕薄筆電至 64GB 工作站，超過時自動溢位至磁碟而不崩潰
-            ulong safeMemCap = Math.Clamp((ulong)(totalMem * 0.30), 512UL * 1024 * 1024, 16UL * 1024 * 1024 * 1024);
+            // 動態依主機實體記憶體調整 Magick 像素快取上限：大記憶體工作站 (64~128GB+) 最高允許 32 GiB 全記憶體作業，避免寫入磁碟快取損耗 SSD
+            ulong safeMemCap = Math.Clamp((ulong)(totalMem * 0.35), 512UL * 1024 * 1024, 32UL * 1024 * 1024 * 1024);
             ResourceLimits.Memory = safeMemCap;
             ResourceLimits.MaxMemoryRequest = Math.Max(512UL * 1024 * 1024, safeMemCap / 2);
             ResourceLimits.Area = safeMemCap * 2;
             ResourceLimits.Width = 65535;
             ResourceLimits.Height = 65535;
-            ResourceLimits.Disk = 8UL * 1024 * 1024 * 1024;
+            ResourceLimits.Disk = 16UL * 1024 * 1024 * 1024;
             ResourceLimits.Thread = (ulong)Math.Clamp(Environment.ProcessorCount / 2, 1, 6);
         }
         catch
         {
             // Ignore
+        }
+    }
+
+    /// <summary>
+    /// 計算指定解析度與像素格式之單幀 Raw YUV 精確位元組長度
+    /// </summary>
+    public static long ComputeRawYuvFrameByteLength(int canvasWidth, int canvasHeight, string targetPixelFormat) =>
+        targetPixelFormat is "p010le" or "yuv420p10le"
+            ? (long)canvasWidth * canvasHeight * 3L
+            : (long)canvasWidth * canvasHeight * 3L / 2L;
+
+    /// <summary>
+    /// 檢查解碼失敗的照片檔頭，精準區分「確定非有效影像（%PDF- / 全零 / 0 位元組）」與「檔頭損毀／可能可容錯解碼之不完整圖檔」
+    /// </summary>
+    public static (bool IsDefiniteNonImage, string DiagnosticSummary) DiagnoseCorruptImageHeader(string sourcePhotoPath)
+    {
+        try
+        {
+            string extPath = PortableEnvironment.ToExtendedSyntaxPath(sourcePhotoPath);
+            var fi = new FileInfo(extPath);
+            if (!fi.Exists)
+                return (true, "來源檔案不存在或已被移除");
+            if (fi.Length == 0)
+                return (true, "檔案大小為 0 位元組（空白損毀檔）");
+
+            int probeLen = (int)Math.Min(4096L, fi.Length);
+            byte[] buf = ArrayPool<byte>.Shared.Rent(probeLen);
+            try
+            {
+                int read = 0;
+                using (var fs = PortableEnvironment.OpenExtendedFileStream(sourcePhotoPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    while (read < probeLen)
+                    {
+                        int r = fs.Read(buf, read, probeLen - read);
+                        if (r <= 0) break;
+                        read += r;
+                    }
+                }
+
+                if (read == 0)
+                    return (true, "無法讀取檔案內容（0 位元組）");
+
+                ReadOnlySpan<byte> span = buf.AsSpan(0, read);
+
+                // 1. 前 4 KB（或整檔）皆為 0x00：典型記憶卡／硬碟磁區歸零損毀
+                bool allZero = true;
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (span[i] != 0)
+                    {
+                        allZero = false;
+                        break;
+                    }
+                }
+                if (allZero)
+                    return (true, $"檔案前 {span.Length} 位元組全為 0x00 空白資料（疑似硬碟或記憶卡磁區損毀）");
+
+                // 2. 實際為 PDF 文件（常見於舊磁碟檔案配置錯置或副檔名誤植）
+                if (span.Length >= 5 &&
+                    span[0] == 0x25 && span[1] == 0x50 && span[2] == 0x44 && span[3] == 0x46 && span[4] == 0x2D)
+                {
+                    return (true, "檔案實際檔頭為 PDF 文件 (%PDF-) 而非有效照片（疑似磁碟叢集錯置或副檔名誤植）");
+                }
+
+                // 3. 檢查是否具合法常見影像魔術標頭（若是則可能為截斷圖檔，交由 FFmpeg 容錯解碼嘗試搶救）
+                bool hasKnownImageMagic =
+                    (span.Length >= 3 && span[0] == 0xFF && span[1] == 0xD8 && span[2] == 0xFF) || // JPEG
+                    (span.Length >= 8 && span[0] == 0x89 && span[1] == 0x50 && span[2] == 0x4E && span[3] == 0x47) || // PNG
+                    (span.Length >= 6 && span[0] == (byte)'G' && span[1] == (byte)'I' && span[2] == (byte)'F' && span[3] == (byte)'8') || // GIF
+                    (span.Length >= 2 && span[0] == (byte)'B' && span[1] == (byte)'M') || // BMP
+                    (span.Length >= 12 && span[0] == (byte)'R' && span[1] == (byte)'I' && span[2] == (byte)'F' && span[3] == (byte)'F' &&
+                                          span[8] == (byte)'W' && span[9] == (byte)'E' && span[10] == (byte)'B' && span[11] == (byte)'P') || // WebP
+                    (span.Length >= 12 && span[4] == (byte)'f' && span[5] == (byte)'t' && span[6] == (byte)'y' && span[7] == (byte)'p') || // HEIC/AVIF
+                    (span.Length >= 4 && ((span[0] == 0x49 && span[1] == 0x49) || (span[0] == 0x4D && span[1] == 0x4D))) || // TIFF / RAW
+                    (span.Length >= 4 && span[0] == (byte)'8' && span[1] == (byte)'B' && span[2] == (byte)'P' && span[3] == (byte)'S') || // PSD/PSB
+                    (span.Length >= 4 && span[0] == (byte)'q' && span[1] == (byte)'o' && span[2] == (byte)'i' && span[3] == (byte)'f'); // QOI
+
+                if (hasKnownImageMagic)
+                {
+                    return (false, "影像像素串流疑似不完整或損毀");
+                }
+
+                int hexCount = Math.Min(8, span.Length);
+                string hexHead = string.Join(" ", span[..hexCount].ToArray().Select(b => b.ToString("X2")));
+                return (false, $"檔案檔頭已損毀（前 {hexCount} 位元組：{hexHead}，不符任何已知影像格式）");
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buf);
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, $"無法讀取來源檔案標頭：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 自適應零磁碟寫入 Raw YUV 渲染管線：
+    /// 僅解碼並縮放照片一次；若大記憶體緩衝池有餘裕，直接於 RAM 中以全核心平行轉換寫出精確 BT.709 Raw YUV（0 Bytes SSD 寫入！）；
+    /// 若記憶體池未啟用或暫滿，無縫就地改寫 fallbackDiskPath，絕不重複解碼。
+    /// </summary>
+    public bool TryRenderPhotoItemToRawYuvAdaptive(
+        MediaItem item,
+        int canvasWidth,
+        int canvasHeight,
+        string targetPixelFormat,
+        RawFrameMemoryPool? memoryPool,
+        string fallbackDiskPath,
+        out PooledRawYuvBuffer? outputMemoryBuffer,
+        out string? outputDiskPath,
+        out int decodedSrcWidth,
+        out int decodedSrcHeight,
+        out string? failureReason,
+        CancellationToken ct = default)
+    {
+        outputMemoryBuffer = null;
+        outputDiskPath = null;
+        decodedSrcWidth = 0;
+        decodedSrcHeight = 0;
+        failureReason = null;
+
+        if ((canvasWidth & 1) != 0 || (canvasHeight & 1) != 0 || canvasWidth < 2 || canvasHeight < 2)
+        {
+            failureReason = $"畫布寬高必須為正偶數 ({canvasWidth}x{canvasHeight})";
+            return false;
+        }
+
+        if (targetPixelFormat is not ("p010le" or "nv12" or "yuv420p10le" or "yuv420p"))
+        {
+            failureReason = $"不支援的目標像素格式：{targetPixelFormat}";
+            return false;
+        }
+
+        long expectedBytesLong = ComputeRawYuvFrameByteLength(canvasWidth, canvasHeight, targetPixelFormat);
+        bool acquiredGiantGate = false;
+        PooledRawYuvBuffer? rented = null;
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+
+            MagickImage? image;
+            string colorMetaSourcePath;
+            if (item.IsInsideContainer)
+            {
+                if (item.ContainerEntryLength >= 24L * 1024 * 1024)
+                {
+                    GiantPhotoGate.Wait(ct);
+                    acquiredGiantGate = true;
+                }
+
+                string innerExt = Path.GetExtension(item.ContainerInternalPath);
+                MagickFormat explicitFmt = ResolveMagickFormat(innerExt);
+                using Stream entryStream = OpticalDiscImageReader.OpenEntryReadStream(
+                    item.ContainerSourcePath,
+                    item.ContainerEntryOffset,
+                    item.ContainerEntryLength,
+                    item.ContainerSectorStride,
+                    item.ContainerSectorDataOffset,
+                    item.ContainerSectorPayloadSize);
+
+                var readSettings = new MagickReadSettings { FrameIndex = 0, FrameCount = 1 };
+                if (explicitFmt != MagickFormat.Unknown)
+                    readSettings.Format = explicitFmt;
+
+                try
+                {
+                    image = new MagickImage(entryStream, readSettings);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch when (explicitFmt != MagickFormat.Unknown)
+                {
+                    entryStream.Position = 0;
+                    image = new MagickImage(entryStream, new MagickReadSettings { FrameIndex = 0, FrameCount = 1 });
+                }
+                colorMetaSourcePath = item.ContainerSourcePath;
+            }
+            else
+            {
+                string ext = Path.GetExtension(item.FullPath);
+                bool isRaw = RawExtensions.Contains(ext);
+                var fi = new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(item.FullPath));
+                if (!fi.Exists || fi.Length == 0)
+                {
+                    failureReason = "來源照片檔案不存在或大小為 0";
+                    return false;
+                }
+
+                if (isRaw || fi.Length >= 24L * 1024 * 1024)
+                {
+                    GiantPhotoGate.Wait(ct);
+                    acquiredGiantGate = true;
+                }
+
+                image = DecodeBestStaticImage(item.FullPath, ext, isRaw, canvasWidth, canvasHeight, ref acquiredGiantGate, ct);
+                colorMetaSourcePath = item.FullPath;
+            }
+
+            if (image == null)
+            {
+                failureReason = "無法解碼靜態影像像素";
+                return false;
+            }
+
+            using (image)
+            {
+                ct.ThrowIfCancellationRequested();
+                PrepareNormalizedCanvasInPlace(image, colorMetaSourcePath, canvasWidth, canvasHeight, out decodedSrcWidth, out decodedSrcHeight, ct);
+                if (decodedSrcWidth <= 0 || decodedSrcHeight <= 0)
+                {
+                    failureReason = "影像寬高為 0";
+                    return false;
+                }
+
+                ct.ThrowIfCancellationRequested();
+
+                if (memoryPool != null && expectedBytesLong <= int.MaxValue)
+                {
+                    rented = memoryPool.TryRent((int)expectedBytesLong);
+                }
+
+                if (rented != null)
+                {
+                    WriteBt709LimitedRawYuvToMemory(image, canvasWidth, canvasHeight, targetPixelFormat, rented.Buffer, ct);
+                    outputMemoryBuffer = rented;
+                    rented = null;
+                    return true;
+                }
+
+                WriteBt709LimitedRawYuv(image, canvasWidth, canvasHeight, targetPixelFormat, fallbackDiskPath, ct);
+            }
+
+            var outFi = new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(fallbackDiskPath));
+            if (outFi.Exists && outFi.Length == expectedBytesLong)
+            {
+                outputDiskPath = fallbackDiskPath;
+                return true;
+            }
+
+            SafeDeletePartialFile(fallbackDiskPath);
+            failureReason = "Raw YUV 輸出位元組長度不符預期";
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            rented?.Dispose();
+            SafeDeletePartialFile(fallbackDiskPath);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            rented?.Dispose();
+            SafeDeletePartialFile(fallbackDiskPath);
+            failureReason = ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (acquiredGiantGate)
+                GiantPhotoGate.Release();
         }
     }
 
@@ -208,17 +490,26 @@ public sealed class PhotoDecoderService
     /// 為通話錄音／語音備忘錄／純音訊檔渲染高質感深色典藏資訊卡片並直接輸出 BT.709 Raw YUV，
     /// 搭配 Micro-GOP 循環封裝讓 1 小時 8K 錄音典藏僅需數秒完成（較傳統逐幀編碼提速 600 倍）！
     /// </summary>
-    public bool TryRenderAudioCardToRawYuv(
+    /// <summary>
+    /// 支援大記憶體零 SSD 寫入的錄音典藏卡片渲染：優先直寫至 RawFrameMemoryPool，否則平順回退至磁碟暫存檔。
+    /// </summary>
+    public bool TryRenderAudioCardToRawYuvAdaptive(
         MediaItem item,
         double exactAudioDurationSeconds,
         int canvasWidth,
         int canvasHeight,
         string targetPixelFormat,
-        string outputRawPath,
+        RawFrameMemoryPool? memoryPool,
+        string fallbackDiskPath,
+        out PooledRawYuvBuffer? outputMemoryBuffer,
+        out string? outputDiskPath,
         out string? failureReason,
         CancellationToken ct = default)
     {
+        outputMemoryBuffer = null;
+        outputDiskPath = null;
         failureReason = null;
+
         if ((canvasWidth & 1) != 0 || (canvasHeight & 1) != 0 || canvasWidth < 2 || canvasHeight < 2)
         {
             failureReason = $"畫布寬高必須為正偶數 ({canvasWidth}x{canvasHeight})";
@@ -231,122 +522,158 @@ public sealed class PhotoDecoderService
             return false;
         }
 
+        PooledRawYuvBuffer? rented = null;
         try
         {
             ct.ThrowIfCancellationRequested();
-
-            // 先於 1920x1080 基準比例繪製俐落排版與幾何聲波圖示，若為 4K/8K 再以 Lanczos 等比放大確保極速且文字邊緣銳利無鋸齒
-            const int BaseW = 1920;
-            const int BaseH = 1080;
-
-            using var card = new MagickImage(new MagickColor("#0D1117"), BaseW, BaseH);
-            card.ColorSpace = ColorSpace.sRGB;
-            card.ColorType = ColorType.TrueColor;
-
-            try
-            {
-                string? fontPath = ResolveSystemCjkFontPath();
-                string rawTitle = Path.GetFileNameWithoutExtension(item.FileName);
-                if (string.IsNullOrWhiteSpace(rawTitle))
-                    rawTitle = item.FileName;
-                string displayTitle = TruncateDisplayText(rawTitle, 38);
-
-                TimeSpan durTs = TimeSpan.FromSeconds(Math.Max(0, exactAudioDurationSeconds));
-                string durText = durTs.TotalHours >= 1
-                    ? $"{(int)durTs.TotalHours:D2}:{durTs.Minutes:D2}:{durTs.Seconds:D2}"
-                    : $"{durTs.Minutes:D2}:{durTs.Seconds:D2}";
-
-                string extLabel = Path.GetExtension(item.FileName).TrimStart('.').ToUpperInvariant();
-                if (string.IsNullOrWhiteSpace(extLabel))
-                    extLabel = string.IsNullOrWhiteSpace(item.AudioCodec) ? "AUDIO" : item.AudioCodec.ToUpperInvariant();
-                string srText = item.AudioSampleRate > 0 ? $"{item.AudioSampleRate / 1000.0:0.#} kHz" : "48 kHz";
-                string timeLine = $"錄製時間：{item.CaptureTime:yyyy-MM-dd HH:mm:ss}   ｜   時長：{durText}";
-                string metaLine = $"來源音訊：{extLabel} ({srText})   →   高保真 48 kHz 典藏音訊";
-
-                var draw = new Drawables();
-
-                // 中央深色質感圓角卡片框
-                draw.FillColor(new MagickColor("#161B22"))
-                    .StrokeColor(new MagickColor("#30363D"))
-                    .StrokeWidth(3)
-                    .RoundRectangle(180, 170, 1740, 910, 36, 36);
-
-                // 簡約幾何聲波圖示（7 根對稱圓角音柱，無外部圖示字型依賴）
-                int[] barHeights = [54, 108, 162, 210, 162, 108, 54];
-                int barW = 22;
-                int barGap = 24;
-                int totalBarsW = barHeights.Length * barW + (barHeights.Length - 1) * barGap;
-                int barStartX = (BaseW - totalBarsW) / 2;
-                int barCenterY = 365;
-                draw.StrokeWidth(0).StrokeColor(MagickColors.Transparent);
-                for (int bi = 0; bi < barHeights.Length; bi++)
-                {
-                    int h = barHeights[bi];
-                    int x1 = barStartX + bi * (barW + barGap);
-                    int y1 = barCenterY - h / 2;
-                    draw.FillColor(bi == 3 ? new MagickColor("#38BDF8") : new MagickColor("#60A5FA"))
-                        .RoundRectangle(x1, y1, x1 + barW, y1 + h, 11, 11);
-                }
-
-                // 文字排版（支援繁體中文微軟正黑體）
-                if (!string.IsNullOrEmpty(fontPath))
-                {
-                    draw.Font(fontPath);
-                }
-
-                draw.TextAlignment(TextAlignment.Center)
-                    .FillColor(new MagickColor("#7DD3FC"))
-                    .FontPointSize(30)
-                    .Text(BaseW / 2.0, 535, "語音與錄音檔案典藏")
-                    .FillColor(new MagickColor("#F0F6FC"))
-                    .FontPointSize(54)
-                    .Text(BaseW / 2.0, 635, displayTitle)
-                    .FillColor(new MagickColor("#94A3B8"))
-                    .FontPointSize(32)
-                    .Text(BaseW / 2.0, 725, timeLine)
-                    .FillColor(new MagickColor("#64748B"))
-                    .FontPointSize(26)
-                    .Text(BaseW / 2.0, 795, metaLine);
-
-                draw.Draw(card);
-            }
-            catch
-            {
-                // 若精簡環境缺少字型，保留純淨深色卡片確保 100% 不中斷轉碼
-            }
-
-            if (canvasWidth != BaseW || canvasHeight != BaseH)
-            {
-                card.FilterType = FilterType.Lanczos;
-                card.Resize(new MagickGeometry((uint)canvasWidth, (uint)canvasHeight) { IgnoreAspectRatio = true });
-            }
-
-            card.ColorType = ColorType.TrueColor;
+            using MagickImage card = RenderAudioCardImage(item, exactAudioDurationSeconds, canvasWidth, canvasHeight);
             ct.ThrowIfCancellationRequested();
-            WriteBt709LimitedRawYuv(card, canvasWidth, canvasHeight, targetPixelFormat, outputRawPath, ct);
 
-            long expectedBytes = targetPixelFormat is "p010le" or "yuv420p10le"
-                ? (long)canvasWidth * canvasHeight * 3L
-                : (long)canvasWidth * canvasHeight * 3L / 2L;
-            var outFi = new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(outputRawPath));
-            if (outFi.Exists && outFi.Length == expectedBytes)
+            long expectedBytesLong = ComputeRawYuvFrameByteLength(canvasWidth, canvasHeight, targetPixelFormat);
+            if (memoryPool != null && expectedBytesLong <= int.MaxValue)
+            {
+                rented = memoryPool.TryRent((int)expectedBytesLong);
+            }
+
+            if (rented != null)
+            {
+                WriteBt709LimitedRawYuvToMemory(card, canvasWidth, canvasHeight, targetPixelFormat, rented.Buffer, ct);
+                outputMemoryBuffer = rented;
+                rented = null;
                 return true;
+            }
 
-            SafeDeletePartialFile(outputRawPath);
+            WriteBt709LimitedRawYuv(card, canvasWidth, canvasHeight, targetPixelFormat, fallbackDiskPath, ct);
+            var outFi = new FileInfo(PortableEnvironment.ToExtendedSyntaxPath(fallbackDiskPath));
+            if (outFi.Exists && outFi.Length == expectedBytesLong)
+            {
+                outputDiskPath = fallbackDiskPath;
+                return true;
+            }
+
+            SafeDeletePartialFile(fallbackDiskPath);
             failureReason = "錄音卡片 Raw YUV 輸出長度不符預期";
             return false;
         }
         catch (OperationCanceledException)
         {
-            SafeDeletePartialFile(outputRawPath);
+            rented?.Dispose();
+            SafeDeletePartialFile(fallbackDiskPath);
             throw;
         }
         catch (Exception ex)
         {
-            SafeDeletePartialFile(outputRawPath);
+            rented?.Dispose();
+            SafeDeletePartialFile(fallbackDiskPath);
             failureReason = ex.Message;
             return false;
         }
+    }
+
+    public bool TryRenderAudioCardToRawYuv(
+        MediaItem item,
+        double exactAudioDurationSeconds,
+        int canvasWidth,
+        int canvasHeight,
+        string targetPixelFormat,
+        string outputRawPath,
+        out string? failureReason,
+        CancellationToken ct = default) =>
+        TryRenderAudioCardToRawYuvAdaptive(
+            item, exactAudioDurationSeconds, canvasWidth, canvasHeight, targetPixelFormat,
+            memoryPool: null, fallbackDiskPath: outputRawPath,
+            out _, out _, out failureReason, ct);
+
+    private static MagickImage RenderAudioCardImage(
+        MediaItem item,
+        double exactAudioDurationSeconds,
+        int canvasWidth,
+        int canvasHeight)
+    {
+        const int BaseW = 1920;
+        const int BaseH = 1080;
+
+        var card = new MagickImage(new MagickColor("#0D1117"), BaseW, BaseH);
+        card.ColorSpace = ColorSpace.sRGB;
+        card.ColorType = ColorType.TrueColor;
+
+        try
+        {
+            string? fontPath = ResolveSystemCjkFontPath();
+            string rawTitle = Path.GetFileNameWithoutExtension(item.FileName);
+            if (string.IsNullOrWhiteSpace(rawTitle))
+                rawTitle = item.FileName;
+            string displayTitle = TruncateDisplayText(rawTitle, 38);
+
+            TimeSpan durTs = TimeSpan.FromSeconds(Math.Max(0, exactAudioDurationSeconds));
+            string durText = durTs.TotalHours >= 1
+                ? $"{(int)durTs.TotalHours:D2}:{durTs.Minutes:D2}:{durTs.Seconds:D2}"
+                : $"{durTs.Minutes:D2}:{durTs.Seconds:D2}";
+
+            string extLabel = Path.GetExtension(item.FileName).TrimStart('.').ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(extLabel))
+                extLabel = string.IsNullOrWhiteSpace(item.AudioCodec) ? "AUDIO" : item.AudioCodec.ToUpperInvariant();
+            string srText = item.AudioSampleRate > 0 ? $"{item.AudioSampleRate / 1000.0:0.#} kHz" : "48 kHz";
+            string timeLine = $"錄製時間：{item.CaptureTime:yyyy-MM-dd HH:mm:ss}   ｜   時長：{durText}";
+            string metaLine = $"來源音訊：{extLabel} ({srText})   →   高保真 48 kHz 典藏音訊";
+
+            var draw = new Drawables();
+
+            draw.FillColor(new MagickColor("#161B22"))
+                .StrokeColor(new MagickColor("#30363D"))
+                .StrokeWidth(3)
+                .RoundRectangle(180, 170, 1740, 910, 36, 36);
+
+            int[] barHeights = [54, 108, 162, 210, 162, 108, 54];
+            int barW = 22;
+            int barGap = 24;
+            int totalBarsW = barHeights.Length * barW + (barHeights.Length - 1) * barGap;
+            int barStartX = (BaseW - totalBarsW) / 2;
+            int barCenterY = 365;
+            draw.StrokeWidth(0).StrokeColor(MagickColors.Transparent);
+            for (int bi = 0; bi < barHeights.Length; bi++)
+            {
+                int h = barHeights[bi];
+                int x1 = barStartX + bi * (barW + barGap);
+                int y1 = barCenterY - h / 2;
+                draw.FillColor(bi == 3 ? new MagickColor("#38BDF8") : new MagickColor("#60A5FA"))
+                    .RoundRectangle(x1, y1, x1 + barW, y1 + h, 11, 11);
+            }
+
+            if (!string.IsNullOrEmpty(fontPath))
+            {
+                draw.Font(fontPath);
+            }
+
+            draw.TextAlignment(TextAlignment.Center)
+                .FillColor(new MagickColor("#7DD3FC"))
+                .FontPointSize(30)
+                .Text(BaseW / 2.0, 535, "語音與錄音檔案典藏")
+                .FillColor(new MagickColor("#F0F6FC"))
+                .FontPointSize(54)
+                .Text(BaseW / 2.0, 635, displayTitle)
+                .FillColor(new MagickColor("#94A3B8"))
+                .FontPointSize(32)
+                .Text(BaseW / 2.0, 725, timeLine)
+                .FillColor(new MagickColor("#64748B"))
+                .FontPointSize(26)
+                .Text(BaseW / 2.0, 795, metaLine);
+
+            draw.Draw(card);
+        }
+        catch
+        {
+            // 若精簡環境缺少字型，保留純淨深色卡片確保 100% 不中斷轉碼
+        }
+
+        if (canvasWidth != BaseW || canvasHeight != BaseH)
+        {
+            card.FilterType = FilterType.Lanczos;
+            card.Resize(new MagickGeometry((uint)canvasWidth, (uint)canvasHeight) { IgnoreAspectRatio = true });
+        }
+
+        card.ColorType = ColorType.TrueColor;
+        return card;
     }
 
     private static string? ResolveSystemCjkFontPath()
@@ -530,6 +857,281 @@ public sealed class PhotoDecoderService
         }
 
         image.ColorType = ColorType.TrueColor;
+    }
+
+    /// <summary>
+    /// 零磁碟寫入高速記憶體版：以單趟多核心 Parallel.For 直接將 Magick 像素轉換為精確 ITU-R BT.709 Limited Range Raw YUV，
+    /// 直接寫入 RawFrameMemoryPool 緩衝區（0 次磁碟系統呼叫、0 Bytes SSD 寫入損耗！）。
+    /// </summary>
+    private static unsafe void WriteBt709LimitedRawYuvToMemory(
+        MagickImage image,
+        int width,
+        int height,
+        string pixFmt,
+        byte[] destBuffer,
+        CancellationToken ct)
+    {
+        bool is10Bit = pixFmt is "p010le" or "yuv420p10le";
+        bool isSemiPlanar = pixFmt is "p010le" or "nv12";
+
+        int halfW = width >> 1;
+        int pairCount = height >> 1;
+        long yPlaneBytes = (long)width * height * (is10Bit ? 2L : 1L);
+        long uPlaneBytes = (long)halfW * pairCount * (is10Bit ? 2L : 1L);
+        long totalBytes = yPlaneBytes + uPlaneBytes * 2L;
+
+        if (destBuffer.Length < totalBytes)
+            throw new ArgumentException($"Raw YUV 目標緩衝區不足 ({destBuffer.Length} < {totalBytes})。", nameof(destBuffer));
+
+        using var pixels = image.GetPixelsUnsafe();
+        int channels = (int)pixels.Channels;
+        uint? rChOpt = pixels.GetChannelIndex(PixelChannel.Red);
+        uint? gChOpt = pixels.GetChannelIndex(PixelChannel.Green);
+        uint? bChOpt = pixels.GetChannelIndex(PixelChannel.Blue);
+        bool canUseDirectPtr = channels >= 3 && rChOpt.HasValue && gChOpt.HasValue && bChOpt.HasValue;
+        int rCh = (int)(rChOpt ?? 0);
+        int gCh = (int)(gChOpt ?? 1);
+        int bCh = (int)(bChOpt ?? 2);
+        IntPtr basePtr = canUseDirectPtr ? pixels.GetAreaPointer(0, 0, (uint)width, (uint)height) : IntPtr.Zero;
+
+        var pinHandle = System.Runtime.InteropServices.GCHandle.Alloc(destBuffer, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try
+        {
+            IntPtr destPtr = pinHandle.AddrOfPinnedObject();
+            if (basePtr != IntPtr.Zero)
+            {
+                int activeWorkers = Math.Max(1, Volatile.Read(ref _activePhotoWorkerBudget));
+                int rowParallelism = Math.Clamp(Environment.ProcessorCount / activeWorkers, 1, 6);
+                Action<int> convertPair = pairIdx =>
+                {
+                    int y0 = pairIdx << 1;
+                    int y1 = y0 + 1;
+                    long srcRowStride = (long)width * channels;
+                    ushort* srcBase = (ushort*)basePtr;
+                    ushort* row0 = srcBase + y0 * srcRowStride;
+                    ushort* row1 = srcBase + y1 * srcRowStride;
+                    byte* dBase = (byte*)destPtr;
+
+                    ConvertTwoRowsDirectToPlane(
+                        row0, row1, width, halfW, channels, rCh, gCh, bCh,
+                        y0, y1, pairIdx, is10Bit, isSemiPlanar,
+                        dBase, yPlaneBytes, uPlaneBytes);
+                };
+
+                if (rowParallelism > 1 && pairCount >= 32)
+                {
+                    Parallel.For(0, pairCount, new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = rowParallelism,
+                        CancellationToken = ct
+                    }, convertPair);
+                }
+                else
+                {
+                    for (int p = 0; p < pairCount; p++)
+                    {
+                        if ((p & 63) == 0) ct.ThrowIfCancellationRequested();
+                        convertPair(p);
+                    }
+                }
+            }
+            else
+            {
+                byte* dBase = (byte*)destPtr;
+                for (int p = 0; p < pairCount; p++)
+                {
+                    if ((p & 31) == 0) ct.ThrowIfCancellationRequested();
+                    int y0 = p << 1;
+                    int y1 = y0 + 1;
+                    ushort[]? twoRows = pixels.ToShortArray(0, y0, (uint)width, 2, PixelMapping.RGB);
+                    if (twoRows == null || twoRows.Length < width * 6)
+                        throw new InvalidOperationException("無法讀取 Magick 像素資料列");
+
+                    fixed (ushort* ptr = twoRows)
+                    {
+                        ConvertTwoRowsDirectToPlane(
+                            ptr, ptr + width * 3, width, halfW, channels: 3, rCh: 0, gCh: 1, bCh: 2,
+                            y0, y1, p, is10Bit, isSemiPlanar,
+                            dBase, yPlaneBytes, uPlaneBytes);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (pinHandle.IsAllocated)
+                pinHandle.Free();
+        }
+    }
+
+    private static unsafe void ConvertTwoRowsDirectToPlane(
+        ushort* row0,
+        ushort* row1,
+        int width,
+        int halfW,
+        int channels,
+        int rCh,
+        int gCh,
+        int bCh,
+        int y0,
+        int y1,
+        int chromaRowIdx,
+        bool is10Bit,
+        bool isSemiPlanar,
+        byte* destBase,
+        long yPlaneBytes,
+        long uPlaneBytes)
+    {
+        if (is10Bit)
+        {
+            const float cyR = 876.0f * 0.2126f / 65535.0f;
+            const float cyG = 876.0f * 0.7152f / 65535.0f;
+            const float cyB = 876.0f * 0.0722f / 65535.0f;
+
+            const float cbR = 896.0f * -0.1145721060573399f / (4.0f * 65535.0f);
+            const float cbG = 896.0f * -0.3854278939426601f / (4.0f * 65535.0f);
+            const float cbB = 896.0f *  0.5000000000000000f / (4.0f * 65535.0f);
+
+            const float crR = 896.0f *  0.5000000000000000f / (4.0f * 65535.0f);
+            const float crG = 896.0f * -0.4541529083058166f / (4.0f * 65535.0f);
+            const float crB = 896.0f * -0.0458470916941834f / (4.0f * 65535.0f);
+
+            int shift = isSemiPlanar ? 6 : 0;
+
+            ushort* yOut0 = (ushort*)destBase + (long)y0 * width;
+            ushort* yOut1 = (ushort*)destBase + (long)y1 * width;
+            ushort* uvOut = isSemiPlanar ? ((ushort*)(destBase + yPlaneBytes) + (long)chromaRowIdx * width) : null;
+            ushort* uOut = isSemiPlanar ? null : ((ushort*)(destBase + yPlaneBytes) + (long)chromaRowIdx * halfW);
+            ushort* vOut = isSemiPlanar ? null : ((ushort*)(destBase + yPlaneBytes + uPlaneBytes) + (long)chromaRowIdx * halfW);
+
+            ushort* p0 = row0;
+            ushort* p1 = row1;
+            int step2 = channels << 1;
+
+            for (int cx = 0; cx < halfW; cx++)
+            {
+                int x0 = cx << 1;
+
+                int r00 = p0[rCh];
+                int g00 = p0[gCh];
+                int b00 = p0[bCh];
+                int r01 = p0[channels + rCh];
+                int g01 = p0[channels + gCh];
+                int b01 = p0[channels + bCh];
+
+                int r10 = p1[rCh];
+                int g10 = p1[gCh];
+                int b10 = p1[bCh];
+                int r11 = p1[channels + rCh];
+                int g11 = p1[channels + gCh];
+                int b11 = p1[channels + bCh];
+
+                int y00 = (int)(64.5f + cyR * r00 + cyG * g00 + cyB * b00);
+                int y01 = (int)(64.5f + cyR * r01 + cyG * g01 + cyB * b01);
+                int y10 = (int)(64.5f + cyR * r10 + cyG * g10 + cyB * b10);
+                int y11 = (int)(64.5f + cyR * r11 + cyG * g11 + cyB * b11);
+
+                yOut0[x0] = (ushort)(Clamp10Y(y00) << shift);
+                yOut0[x0 + 1] = (ushort)(Clamp10Y(y01) << shift);
+                yOut1[x0] = (ushort)(Clamp10Y(y10) << shift);
+                yOut1[x0 + 1] = (ushort)(Clamp10Y(y11) << shift);
+
+                int rSum = r00 + r01 + r10 + r11;
+                int gSum = g00 + g01 + g10 + g11;
+                int bSum = b00 + b01 + b10 + b11;
+
+                int cb = Clamp10C((int)(512.5f + cbR * rSum + cbG * gSum + cbB * bSum));
+                int cr = Clamp10C((int)(512.5f + crR * rSum + crG * gSum + crB * bSum));
+
+                if (isSemiPlanar)
+                {
+                    uvOut[x0] = (ushort)(cb << shift);
+                    uvOut[x0 + 1] = (ushort)(cr << shift);
+                }
+                else
+                {
+                    uOut[cx] = (ushort)cb;
+                    vOut[cx] = (ushort)cr;
+                }
+
+                p0 += step2;
+                p1 += step2;
+            }
+        }
+        else
+        {
+            const float cyR = 219.0f * 0.2126f / 65535.0f;
+            const float cyG = 219.0f * 0.7152f / 65535.0f;
+            const float cyB = 219.0f * 0.0722f / 65535.0f;
+
+            const float cbR = 224.0f * -0.1145721060573399f / (4.0f * 65535.0f);
+            const float cbG = 224.0f * -0.3854278939426601f / (4.0f * 65535.0f);
+            const float cbB = 224.0f *  0.5000000000000000f / (4.0f * 65535.0f);
+
+            const float crR = 224.0f *  0.5000000000000000f / (4.0f * 65535.0f);
+            const float crG = 224.0f * -0.4541529083058166f / (4.0f * 65535.0f);
+            const float crB = 224.0f * -0.0458470916941834f / (4.0f * 65535.0f);
+
+            byte* yOut0 = destBase + (long)y0 * width;
+            byte* yOut1 = destBase + (long)y1 * width;
+            byte* uvOut = isSemiPlanar ? (destBase + yPlaneBytes + (long)chromaRowIdx * width) : null;
+            byte* uOut = isSemiPlanar ? null : (destBase + yPlaneBytes + (long)chromaRowIdx * halfW);
+            byte* vOut = isSemiPlanar ? null : (destBase + yPlaneBytes + uPlaneBytes + (long)chromaRowIdx * halfW);
+
+            ushort* p0 = row0;
+            ushort* p1 = row1;
+            int step2 = channels << 1;
+
+            for (int cx = 0; cx < halfW; cx++)
+            {
+                int x0 = cx << 1;
+
+                int r00 = p0[rCh];
+                int g00 = p0[gCh];
+                int b00 = p0[bCh];
+                int r01 = p0[channels + rCh];
+                int g01 = p0[channels + gCh];
+                int b01 = p0[channels + bCh];
+
+                int r10 = p1[rCh];
+                int g10 = p1[gCh];
+                int b10 = p1[bCh];
+                int r11 = p1[channels + rCh];
+                int g11 = p1[channels + gCh];
+                int b11 = p1[channels + bCh];
+
+                int y00 = (int)(16.5f + cyR * r00 + cyG * g00 + cyB * b00);
+                int y01 = (int)(16.5f + cyR * r01 + cyG * g01 + cyB * b01);
+                int y10 = (int)(16.5f + cyR * r10 + cyG * g10 + cyB * b10);
+                int y11 = (int)(16.5f + cyR * r11 + cyG * g11 + cyB * b11);
+
+                yOut0[x0] = (byte)Clamp8Y(y00);
+                yOut0[x0 + 1] = (byte)Clamp8Y(y01);
+                yOut1[x0] = (byte)Clamp8Y(y10);
+                yOut1[x0 + 1] = (byte)Clamp8Y(y11);
+
+                int rSum = r00 + r01 + r10 + r11;
+                int gSum = g00 + g01 + g10 + g11;
+                int bSum = b00 + b01 + b10 + b11;
+
+                int cb = Clamp8C((int)(128.5f + cbR * rSum + cbG * gSum + cbB * bSum));
+                int cr = Clamp8C((int)(128.5f + crR * rSum + crG * gSum + crB * bSum));
+
+                if (isSemiPlanar)
+                {
+                    uvOut[x0] = (byte)cb;
+                    uvOut[x0 + 1] = (byte)cr;
+                }
+                else
+                {
+                    uOut[cx] = (byte)cb;
+                    vOut[cx] = (byte)cr;
+                }
+
+                p0 += step2;
+                p1 += step2;
+            }
+        }
     }
 
     /// <summary>
