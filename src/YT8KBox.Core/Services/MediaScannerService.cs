@@ -258,6 +258,17 @@ public sealed partial class MediaScannerService
                         ColorPrimaries = item.ColorPrimaries,
                         ColorSpace = item.ColorSpace,
                         ColorRange = item.ColorRange,
+                        SourceBitrateBps = item.SourceBitrateBps,
+                        CaptureUtcOffset = item.CaptureUtcOffset,
+                        GpsLatitude = item.GpsLatitude,
+                        GpsLongitude = item.GpsLongitude,
+                        GpsAltitudeMeters = item.GpsAltitudeMeters,
+                        GpsImgDirectionDegrees = item.GpsImgDirectionDegrees,
+                        ResolvedLocationAddress = item.ResolvedLocationAddress,
+                        CameraMake = item.CameraMake,
+                        CameraModel = item.CameraModel,
+                        LensModel = item.LensModel,
+                        ExposureSummary = item.ExposureSummary,
                         ContainerSourcePath = item.ContainerSourcePath,
                         ContainerInternalPath = item.ContainerInternalPath,
                         ContainerEntryOffset = item.ContainerEntryOffset,
@@ -1179,6 +1190,9 @@ public sealed partial class MediaScannerService
                     }
                 }
             }
+
+            // 順手擷取輕量 GPS／器材／時區／曝光摘要存入 MediaItem（零額外磁碟 I/O，不膨脹 queue_state.json）
+            MediaRichMetadataService.PopulateLightFieldsFromExifDirectories(item, directories, explicitOffset);
         }
         catch
         {
@@ -1523,6 +1537,10 @@ public sealed partial class MediaScannerService
                             }
                         }
                     }
+
+                    // 順手自同一份 FFprobe JSON 擷取 ISO 6709 GPS、裝置型號與碼率（零額外行程啟動）
+                    MediaRichMetadataService.PopulateLightFieldsFromFfprobeRoot(
+                        item, root, appleCreationDate?.Offset ?? creationExplicitOffset);
                 }
                 catch
                 {

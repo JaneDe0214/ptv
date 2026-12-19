@@ -59,6 +59,7 @@ public static class PortableEnvironment
     public static string AppSettingsFilePath => Path.Combine(DataDirectory, "app_settings.json");
     public static string HardwareCacheFilePath => Path.Combine(DataDirectory, "hardware_probe_cache.json");
     public static string YouTubeAuthFilePath => Path.Combine(DataDirectory, "youtube_auth.dat");
+    public static string GeocodeCacheFilePath => Path.Combine(DataDirectory, "geocode_cache.json");
 
     /// <summary>
     /// 解析高速暫存畫布工作目錄（用於即時刪除之 8K Raw YUV / BMP 暫存幀）：

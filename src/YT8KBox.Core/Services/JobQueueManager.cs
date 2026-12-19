@@ -4020,6 +4020,81 @@ public sealed class JobQueueManager
         }
     }
 
+    /// <summary>
+    /// 免重轉影片，立即針對任一已成卷 Part 重新補讀完整 EXIF／GPS 並查詢台灣標準格式地址，升級該卷之 .srt 字幕、完整時間軸 TXT/CSV 與 YouTube 說明（即使本機主影片已上傳刪除亦可用！）
+    /// </summary>
+    public async Task<(bool Success, string Message, PartSplitterAndChapterService.SidecarWriteOutcome? Outcome)> RegeneratePartSidecarsWithFullMetadataAsync(
+        string jobId,
+        int partNumber,
+        CancellationToken ct = default,
+        TaiwanReverseGeocoderService? geocoderOverride = null)
+    {
+        BoxJob? job;
+        PartResult? targetPart;
+        List<MediaItem> partItems;
+        bool hasAnySubfolders;
+
+        lock (_stateLock)
+        {
+            job = _jobs.FirstOrDefault(j => j.JobId == jobId);
+            if (job == null)
+                return (false, "找不到指定的任務。", null);
+
+            targetPart = job.Parts.FirstOrDefault(p => p.PartNumber == partNumber);
+            if (targetPart == null)
+                return (false, $"找不到分卷 Part {partNumber:D2}。", null);
+
+            partItems = job.Items
+                .Where(i => targetPart.ContainsItemIndex(i.Index) && i.Status == SegmentStatus.Completed)
+                .OrderBy(i => i.Index)
+                .ToList();
+            if (partItems.Count == 0)
+                return (false, $"Part {partNumber:D2} 沒有可產生字幕的已完成媒體項目。", null);
+
+            hasAnySubfolders = job.Items.Any(x => !string.IsNullOrWhiteSpace(x.FirstLevelSubfolder));
+        }
+
+        // 先在鎖外重定位外接硬碟路徑，避免鎖定 UI 執行緒
+        var relocated = ComputeRelocatedJobPathsOffLock(job);
+        lock (_stateLock)
+        {
+            ApplyRelocatedJobPathsUnderLock(job, relocated);
+        }
+
+        EmitLog($"✨ [SRT 詳細資訊升級] 開始針對 Part {partNumber:D2}（共 {partItems.Count} 個項目）補讀完整 EXIF 與查詢台灣格式 GPS 地址...");
+        var progress = new Progress<(int CurrentPart, int TotalParts, string Message)>(p =>
+        {
+            EmitLog($"✨ [SRT 升級 Part {partNumber:D2}] {p.Message}");
+        });
+
+        try
+        {
+            var outcome = await _partAssembler.RegeneratePartSidecarsAsync(
+                job, targetPart, partItems, hasAnySubfolders, progress, ct, geocoderOverride).ConfigureAwait(false);
+
+            lock (_stateLock)
+            {
+                targetPart.DescriptionOutputPath = outcome.DescPath;
+                targetPart.SrtSubtitlePath = outcome.SrtPath;
+                targetPart.FullTimelineTxtPath = outcome.TxtPath;
+                targetPart.FullTimelineCsvPath = outcome.CsvPath;
+                targetPart.YouTubeDescription = outcome.YouTubeDescription;
+            }
+
+            await SaveQueueStateAsync(throttled: false).ConfigureAwait(false);
+            NotifyStateChanged();
+
+            string msg = $"已完成 Part {partNumber:D2} 完整典藏版 SRT 字幕與時間軸清單升級！共解析 {outcome.EnrichedItemCount} 筆完整 EXIF／媒體標籤、偵測 {outcome.GpsItemCount} 筆 GPS 座標並轉換 {outcome.ResolvedTaiwanAddressCount} 筆台灣格式地址。\n字幕檔：{outcome.SrtPath}";
+            EmitLog($"✅ [SRT 詳細資訊升級完成] {msg.Replace("\n", " ")}");
+            return (true, msg, outcome);
+        }
+        catch (Exception ex)
+        {
+            EmitLog($"[警告] 升級 Part {partNumber:D2} 詳細 SRT 失敗：{ex.Message}");
+            return (false, $"升級 Part {partNumber:D2} 詳細 SRT 失敗：{ex.Message}", null);
+        }
+    }
+
     private static void RecalculateJobCounters(BoxJob job)
     {
         job.TotalItems = job.Items.Count;

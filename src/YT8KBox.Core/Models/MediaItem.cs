@@ -64,6 +64,19 @@ public sealed class MediaItem
     public string ColorPrimaries { get; set; } = string.Empty;
     public string ColorSpace { get; set; } = string.Empty;
     public string ColorRange { get; set; } = string.Empty;
+    public long SourceBitrateBps { get; set; }
+
+    // 精簡典藏中繼資料（JSON 採用 WhenWritingNull 避免 queue_state.json 膨脹；成卷產生 SRT 時另即時補讀完整 EXIF 與台灣地址）
+    public string? CaptureUtcOffset { get; set; }
+    public double? GpsLatitude { get; set; }
+    public double? GpsLongitude { get; set; }
+    public double? GpsAltitudeMeters { get; set; }
+    public double? GpsImgDirectionDegrees { get; set; }
+    public string? ResolvedLocationAddress { get; set; }
+    public string? CameraMake { get; set; }
+    public string? CameraModel { get; set; }
+    public string? LensModel { get; set; }
+    public string? ExposureSummary { get; set; }
 
     // 光碟映像檔 (.iso / .img / .udf / .bin) 內部媒體零複製讀取位置描述（一般實體檔時 ContainerSourcePath 為空）
     public string ContainerSourcePath { get; set; } = string.Empty;

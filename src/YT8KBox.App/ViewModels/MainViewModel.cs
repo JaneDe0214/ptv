@@ -505,6 +505,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
                 OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
                 OnPropertyChanged(nameof(CanRebuildSelectedPart));
+                OnPropertyChanged(nameof(CanUpgradeSelectedPartSrt));
                 OnPropertyChanged(nameof(HasSelectedPartSrt));
                 OnPropertyChanged(nameof(HasSelectedPartCsv));
                 NotifyYouTubeCommandStatesChanged();
@@ -645,6 +646,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return $"立即將目前已完成的 {cnt} 筆連續切片（約 {sz}）逐卷無損封裝為完整 Part 並即時清除暫存檔，方便先上傳雲端並刪檔騰出空間！";
         }
     }
+    private bool _isUpgradingSrt;
+    public bool CanUpgradeSelectedPartSrt =>
+        !_isClosing &&
+        !_isUpgradingSrt &&
+        SelectedJobRow != null &&
+        SelectedPart != null;
     public bool HasSelectedPartSrt => SelectedPart != null && !string.IsNullOrWhiteSpace(SelectedPart.SrtSubtitlePath) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(SelectedPart.SrtSubtitlePath));
     public bool HasSelectedPartCsv => SelectedPart != null && !string.IsNullOrWhiteSpace(SelectedPart.FullTimelineCsvPath) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(SelectedPart.FullTimelineCsvPath));
 
@@ -1244,6 +1251,29 @@ public sealed class MainViewModel : INotifyPropertyChanged
         return res;
     }
 
+    public async Task<(bool Success, string Message)> UpgradeSelectedPartSrtAsync()
+    {
+        if (SelectedJobRow == null || SelectedPart == null || _isClosing || _isUpgradingSrt)
+            return (false, "請先選取要升級完整 SRT 字幕的 Part。");
+
+        string targetJobId = SelectedJobRow.JobId;
+        int targetPartNo = SelectedPart.PartNumber;
+        _isUpgradingSrt = true;
+        NotifyCommandStatesChanged();
+        try
+        {
+            var (ok, msg, _) = await _queueManager.RegeneratePartSidecarsWithFullMetadataAsync(targetJobId, targetPartNo);
+            RefreshSelectedJobParts();
+            OnPropertyChanged(nameof(SelectedPartPreviewText));
+            return (ok, msg);
+        }
+        finally
+        {
+            _isUpgradingSrt = false;
+            NotifyCommandStatesChanged();
+        }
+    }
+
     public Task RemoveJobByIdAsync(string jobId) =>
         RunQueueControlOperationAsync(() => _queueManager.RemoveJobAsync(jobId, deleteCache: true));
 
@@ -1552,6 +1582,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
         OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
         OnPropertyChanged(nameof(CanRebuildSelectedPart));
+        OnPropertyChanged(nameof(CanUpgradeSelectedPartSrt));
         OnPropertyChanged(nameof(CanFlushCompletedSegmentsAsPart));
         OnPropertyChanged(nameof(FlushSegmentsButtonTooltip));
         OnPropertyChanged(nameof(HasSelectedPartSrt));
@@ -1629,6 +1660,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
             OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
             OnPropertyChanged(nameof(CanRebuildSelectedPart));
+            OnPropertyChanged(nameof(CanUpgradeSelectedPartSrt));
             OnPropertyChanged(nameof(HasSelectedPartSrt));
             OnPropertyChanged(nameof(HasSelectedPartCsv));
             NotifyYouTubeCommandStatesChanged();
@@ -1650,6 +1682,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasSelectedPartVideoOnDisk));
         OnPropertyChanged(nameof(CanDeleteSelectedPartLocalVideo));
         OnPropertyChanged(nameof(CanRebuildSelectedPart));
+        OnPropertyChanged(nameof(CanUpgradeSelectedPartSrt));
         OnPropertyChanged(nameof(HasSelectedPartSrt));
         OnPropertyChanged(nameof(HasSelectedPartCsv));
         OnPropertyChanged(nameof(SelectedPartPreviewText));

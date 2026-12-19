@@ -411,6 +411,29 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void BtnUpgradePartSrt_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosingInProgress)
+            return;
+
+        var part = _vm.SelectedPart;
+        if (part == null)
+        {
+            MessageBox.Show(this, "請先選取要升級完整 SRT 字幕的分卷 Part！", "升級 SRT 提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        try
+        {
+            var (ok, msg) = await _vm.UpgradeSelectedPartSrtAsync();
+            MessageBox.Show(this, msg, ok ? "SRT 詳細資訊升級完成" : "升級 SRT 提示", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"升級詳細 SRT 失敗：{ex.Message}", "操作提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private void BtnOpenCsv_Click(object sender, RoutedEventArgs e)
     {
         if (!_vm.TryOpenSelectedCsvManifest(out string err))

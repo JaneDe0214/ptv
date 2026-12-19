@@ -895,7 +895,7 @@ public sealed class YouTubeUploadService : IDisposable
             {
                 videoId,
                 language = "zh-Hant",
-                name = "檔案名稱與拍攝時間備註",
+                name = "完整拍攝時間、EXIF、台灣地點與檔案詳細資訊",
                 isDraft = false
             }
         };

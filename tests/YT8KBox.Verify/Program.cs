@@ -22,6 +22,7 @@ bool onlyStage16 = args.Contains("--stage16", StringComparer.OrdinalIgnoreCase);
 bool onlyStage17 = args.Contains("--stage17", StringComparer.OrdinalIgnoreCase);
 bool onlyStage18 = args.Contains("--stage18", StringComparer.OrdinalIgnoreCase);
 bool onlyStage19 = args.Contains("--stage19", StringComparer.OrdinalIgnoreCase);
+bool onlyStage20 = args.Contains("--stage20", StringComparer.OrdinalIgnoreCase);
 string verifyWorkRoot = Path.Combine(Path.GetTempPath(), $"YT8KBox_DeepAudit_{DateTime.Now:yyyyMMdd_HHmmss}");
 Directory.CreateDirectory(verifyWorkRoot);
 
@@ -52,7 +53,7 @@ try
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
     Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
-    if (!onlyStage12 && !onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
+    if (!onlyStage12 && !onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
     {
     bool hasRealSaFolder = Directory.Exists(sampleSaFolder) &&
                            Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).Length > 0 &&
@@ -620,7 +621,7 @@ try
     // =========================================================================
     // [階段 12/14] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
     // =========================================================================
-    if (!onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
+    if (!onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
     {
     Console.WriteLine("\n[階段 12/14] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
     if (bestEnc.Vendor == GpuVendor.Intel)
@@ -807,7 +808,7 @@ try
     Assert(psnrAvg >= 43.0, $"8K 10-bit 客觀保真度 PSNR ({psnrAvg:F2} dB) 低於最高保真門檻 43.0 dB！");
     }
 
-    if (!onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
+    if (!onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
     {
     // =========================================================================
     // [階段 13/14] 光碟 .VOB / .ISO 零複製直讀、各式通話錄音/語音檔極速典藏卡片、垃圾檔防誤抓、民國年排序與「分 Part 滾動合併即時釋放暫存」實測
@@ -1001,7 +1002,7 @@ try
     Console.WriteLine($"  -> 光碟 VOB / ISO-9660+Joliet 零複製 / 6 筆通話錄音極速封裝 / 分 Part 滾動合併 ({s13Job.Parts.Count} Parts) + SRT/TXT/CSV 與即時暫存清理 100% 通過！");
     }
 
-    if (!onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
+    if (!onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
     {
     // =========================================================================
     // [階段 14/15] 250 筆巨量零遺漏 SRT／TXT／CSV 驗證 + 真實本機 HTTP YouTube Data API v3 極速斷點續傳（OAuth PKCE / DPAPI / 401 權杖續期 / 503 斷線 308 續傳 / multipart SRT 字幕 / SHA-256 位元一致）
@@ -1010,7 +1011,7 @@ try
     await RunStage14SrtAndYouTubeApiProtocolTestAsync(verifyWorkRoot);
     }
 
-    if (!onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19)
+    if (!onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
     {
     // =========================================================================
     // [階段 15/17] 彈性空間調度實測：每 Part 自動暫停 -> 清除暫存 -> 刪本機 Part01 釋放空間 -> 跨重啟續作 Part02（絕不重做 Part01）-> 檔案總管手動刪 Part02 -> 完卷 Part03 + 手動「提前封裝已轉切片」
@@ -1019,7 +1020,7 @@ try
     await RunStage15FlexibleSpaceResumeTestAsync(verifyWorkRoot, hwService);
     }
 
-    if (!onlyStage17 && !onlyStage18 && !onlyStage19)
+    if (!onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
     {
     // =========================================================================
     // [階段 16/18] 損毀檔不卡死提前滾動合併 + 手動逐卷提前封裝 + 截斷 JPEG 容錯搶救 + 大記憶體零 SSD 寫入 Raw YUV 位元一致驗證
@@ -1028,7 +1029,7 @@ try
     await RunStage16FailedSkipAndRamPoolTestAsync(verifyWorkRoot, hwService);
     }
 
-    if (!onlyStage18 && !onlyStage19)
+    if (!onlyStage18 && !onlyStage19 && !onlyStage20)
     {
     // =========================================================================
     // [階段 17/18] 單趟 -moov_size 快啟（免二次重寫 SSD）+ 純 C# 零子程序 MP4 時長精準對照 + 指定單卷獨立重做（已刪檔補做、不影響他卷與暫停態補做）
@@ -1037,23 +1038,32 @@ try
     await RunStage17SinglePartRebuildAndFastStartTestAsync(verifyWorkRoot, hwService);
     }
 
-    if (!onlyStage19)
+    if (!onlyStage19 && !onlyStage20)
     {
     // =========================================================================
-    // [階段 18/19] 極致大記憶體零 SSD 中繼寫入引擎全流程實機驗證（照片批次 + 影片 + 錄音 0 Bytes 中繼檔、磁碟+RAM 混合直出、RAM 滿水位自動成卷）
+    // [階段 18/20] 極致大記憶體零 SSD 中繼寫入引擎全流程實機驗證（照片批次 + 影片 + 錄音 0 Bytes 中繼檔、磁碟+RAM 混合直出、RAM 滿水位自動成卷）
     // =========================================================================
-    Console.WriteLine("\n[階段 18/19] 實測極致大記憶體零 SSD 中繼寫入管線（照片批次/影片/錄音 0 中繼檔、磁碟+RAM 混合合併雙解碼與 RAM 滿水位自動直出成卷）...");
+    Console.WriteLine("\n[階段 18/20] 實測極致大記憶體零 SSD 中繼寫入管線（照片批次/影片/錄音 0 中繼檔、磁碟+RAM 混合合併雙解碼與 RAM 滿水位自動直出成卷）...");
     await RunStage18ZeroSsdRamSegmentPipelineTestAsync(verifyWorkRoot, hwService);
     }
 
+    if (!onlyStage20)
+    {
     // =========================================================================
-    // [階段 19/19] 原生 VirtualAlloc/VirtualFree 即時歸還 Commit + ProcessRunner 雙向 Pipe 故障防死鎖 + HTTP 並行移除安全 + RAM 滿載落盤湊滿單卷
+    // [階段 19/20] 原生 VirtualAlloc/VirtualFree 即時歸還 Commit + ProcessRunner 雙向 Pipe 故障防死鎖 + HTTP 並行移除安全 + RAM 滿載落盤湊滿單卷
     // =========================================================================
-    Console.WriteLine("\n[階段 19/19] 實測原生 VirtualAlloc/VirtualFree 即時退還 Commit、雙向 Pipe 防死鎖、HTTP 並行移除安全與關閉 RAM 滿即成卷之順序落盤...");
+    Console.WriteLine("\n[階段 19/20] 實測原生 VirtualAlloc/VirtualFree 即時退還 Commit、雙向 Pipe 防死鎖、HTTP 並行移除安全與關閉 RAM 滿即成卷之順序落盤...");
     await RunStage19NativeVirtualMemoryAndDeadlockImmunityTestAsync(verifyWorkRoot, hwService);
+    }
+
+    // =========================================================================
+    // [階段 20/20] 完整典藏版 SRT 字幕升級實測（照片完整 EXIF/GPS + 影片 ISO 6709 GPS + 台灣郵政格式反向地理編碼 + 磁碟快取 + 429 備援 + 刪主影片後一鍵升級舊 Part SRT）
+    // =========================================================================
+    Console.WriteLine("\n[階段 20/20] 實測完整典藏版 SRT 字幕升級（全 EXIF/GPS/ISO 6709、真實台灣格式地址反查、快取、429 備援與一鍵升級歷史 SRT）...");
+    await RunStage20RichExifAndTaiwanGpsSrtTestAsync(verifyWorkRoot, hwService);
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 19 階段全方位除錯、光碟/ISO/錄音、SRT/完整清單、YouTube API、彈性空間調度、單卷重做、零 SSD 大記憶體與防死鎖原生存取實測 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 20 階段全方位除錯、光碟/ISO/錄音、典藏完整 EXIF＋台灣地址 SRT、YouTube API、彈性空間調度、單卷重做、零 SSD 大記憶體與防死鎖原生存取實測 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally
@@ -2540,6 +2550,290 @@ static async Task RunStage19NativeVirtualMemoryAndDeadlockImmunityTestAsync(stri
     AssertMp4MoovBeforeMdat(job19d.Parts[0].VideoOutputPath);
     await VerifyVideoStreamDualDecodeAsync(job19d.Parts[0].VideoOutputPath, 2560, 1440, "aac");
     Console.WriteLine($"  -> 19D 關閉 RAM 滿即成卷之順序落盤＋湊滿單卷模式通過（觸發順序落盤={sawSpillLog}，完整合併為 1 卷且雙解碼 0 錯誤）！");
+
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+    if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
+}
+
+static async Task RunStage20RichExifAndTaiwanGpsSrtTestAsync(string workRoot, HardwareAcceleratorService hwService)
+{
+    string s20In = Path.Combine(workRoot, "Stage20_RichExifGpsIn");
+    string s20SubTaipei = Path.Combine(s20In, "2025台灣深度旅遊");
+    string s20Out = Path.Combine(workRoot, "Stage20_RichExifGpsOut");
+    Directory.CreateDirectory(s20SubTaipei);
+    Directory.CreateDirectory(s20Out);
+
+    // 20A：產生內含完整真實 EXIF + GPS 座標之照片（台北101、日月潭）與 ISO 6709 GPS 影片（台中七期）
+    string photo1Path = Path.Combine(s20SubTaipei, "IMG_20250512_Taipei101.jpg");
+    using (var img1 = new MagickImage("gradient:skyblue-gold", 1920, 1080))
+    {
+        img1.Format = MagickFormat.Jpg;
+        img1.Quality = 92;
+        var exif1 = new ExifProfile();
+        exif1.SetValue(ExifTag.Make, "Apple");
+        exif1.SetValue(ExifTag.Model, "iPhone 15 Pro");
+        exif1.SetValue(ExifTag.LensMake, "Apple");
+        exif1.SetValue(ExifTag.LensModel, "iPhone 15 Pro back triple camera 6.765mm f/1.78");
+        exif1.SetValue(ExifTag.Software, "17.4.1");
+        exif1.SetValue(ExifTag.DateTimeOriginal, "2025:05:12 14:32:08");
+        exif1.SetValue(ExifTag.SubsecTimeOriginal, "421");
+        exif1.SetValue(ExifTag.OffsetTimeOriginal, "+08:00");
+        exif1.SetValue(ExifTag.FNumber, new ImageMagick.Rational(178, 100));
+        exif1.SetValue(ExifTag.ExposureTime, new ImageMagick.Rational(1, 500));
+        exif1.SetValue(ExifTag.ISOSpeedRatings, new ushort[] { 80 });
+        exif1.SetValue(ExifTag.FocalLength, new ImageMagick.Rational(6765, 1000));
+        exif1.SetValue(ExifTag.FocalLengthIn35mmFilm, (ushort)24);
+        exif1.SetValue(ExifTag.ExposureBiasValue, new SignedRational(33, 100));
+        exif1.SetValue(ExifTag.WhiteBalance, (ushort)0);
+        exif1.SetValue(ExifTag.Flash, (ushort)16);
+        exif1.SetValue(ExifTag.MeteringMode, (ushort)5);
+        exif1.SetValue(ExifTag.ExposureProgram, (ushort)2);
+        exif1.SetValue(ExifTag.SceneCaptureType, (ushort)0);
+        exif1.SetValue(ExifTag.Artist, "王小明");
+        exif1.SetValue(ExifTag.Copyright, "© 2025 家庭典藏");
+        exif1.SetValue(ExifTag.ImageDescription, "台北101午後散步");
+        // 台北 101 GPS: 25.033964°N (25° 2' 2.27"), 121.564468°E (121° 33' 52.08"), 海拔 +42.5m, 方位 東北52°
+        exif1.SetValue(ExifTag.GPSLatitudeRef, "N");
+        exif1.SetValue(ExifTag.GPSLatitude, new ImageMagick.Rational[] { new(25, 1), new(2, 1), new(227, 100) });
+        exif1.SetValue(ExifTag.GPSLongitudeRef, "E");
+        exif1.SetValue(ExifTag.GPSLongitude, new ImageMagick.Rational[] { new(121, 1), new(33, 1), new(5208, 100) });
+        exif1.SetValue(ExifTag.GPSAltitudeRef, (byte)0);
+        exif1.SetValue(ExifTag.GPSAltitude, new ImageMagick.Rational(425, 10));
+        exif1.SetValue(ExifTag.GPSImgDirectionRef, "T");
+        exif1.SetValue(ExifTag.GPSImgDirection, new ImageMagick.Rational(52, 1));
+        img1.SetProfile(exif1);
+        img1.Write(photo1Path);
+    }
+
+    string photo2Path = Path.Combine(s20SubTaipei, "DSC_20250512_SunMoonLake.jpg");
+    using (var img2 = new MagickImage("gradient:teal-navy", 1920, 1080))
+    {
+        img2.Format = MagickFormat.Jpg;
+        img2.Quality = 92;
+        var exif2 = new ExifProfile();
+        exif2.SetValue(ExifTag.Make, "SONY");
+        exif2.SetValue(ExifTag.Model, "ILCE-7RM5");
+        exif2.SetValue(ExifTag.LensModel, "FE 24-70mm F2.8 GM II");
+        exif2.SetValue(ExifTag.Software, "ILCE-7RM5 v2.01");
+        exif2.SetValue(ExifTag.DateTimeOriginal, "2025:05:12 16:15:00");
+        exif2.SetValue(ExifTag.OffsetTimeOriginal, "+08:00");
+        exif2.SetValue(ExifTag.FNumber, new ImageMagick.Rational(28, 10));
+        exif2.SetValue(ExifTag.ExposureTime, new ImageMagick.Rational(1, 1000));
+        exif2.SetValue(ExifTag.ISOSpeedRatings, new ushort[] { 200 });
+        exif2.SetValue(ExifTag.FocalLength, new ImageMagick.Rational(35, 1));
+        // 南投日月潭 GPS: 23.8517°N (23° 51' 6.12"), 120.9159°E (120° 54' 57.24"), 海拔 +755.0m
+        exif2.SetValue(ExifTag.GPSLatitudeRef, "N");
+        exif2.SetValue(ExifTag.GPSLatitude, new ImageMagick.Rational[] { new(23, 1), new(51, 1), new(612, 100) });
+        exif2.SetValue(ExifTag.GPSLongitudeRef, "E");
+        exif2.SetValue(ExifTag.GPSLongitude, new ImageMagick.Rational[] { new(120, 1), new(54, 1), new(5724, 100) });
+        exif2.SetValue(ExifTag.GPSAltitudeRef, (byte)0);
+        exif2.SetValue(ExifTag.GPSAltitude, new ImageMagick.Rational(755, 1));
+        img2.SetProfile(exif2);
+        img2.Write(photo2Path);
+    }
+
+    string video3Path = Path.Combine(s20SubTaipei, "VID_20250512_Taichung.mp4");
+    var rVid20 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "1.2", "-i", "testsrc2=s=1920x1080:r=30",
+        "-f", "lavfi", "-t", "1.2", "-i", "sine=frequency=520:sample_rate=48000",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "use_metadata_tags",
+        "-metadata", "creation_time=2025-05-12T10:30:00Z",
+        "-metadata", "com.apple.quicktime.creationdate=2025-05-12T18:30:00+0800",
+        "-metadata", "com.apple.quicktime.location.ISO6709=+24.1618+120.6469+088.5/",
+        "-metadata", "com.apple.quicktime.make=Apple",
+        "-metadata", "com.apple.quicktime.model=iPhone 16 Pro Max",
+        "-metadata", "com.apple.quicktime.software=18.2",
+        "-metadata", "title=台中七期夜景",
+        video3Path
+    ]);
+    Assert(rVid20.ExitCode == 0, $"20A 產生含 ISO 6709 GPS 影片失敗: {rVid20.StandardError}");
+
+    // 驗證 ISO 6709 解析器支援十進位／度分／度分秒三種國際標準變體
+    Assert(MediaRichMetadataService.TryParseIso6709Location("+24.1618+120.6469+088.5/", out double pLat, out double pLon, out double? pAlt) &&
+           Math.Abs(pLat - 24.1618) < 0.0001 && Math.Abs(pLon - 120.6469) < 0.0001 && pAlt.HasValue && Math.Abs(pAlt.Value - 88.5) < 0.1,
+        "20A ISO 6709 十進位座標解析失敗");
+    Assert(MediaRichMetadataService.TryParseIso6709Location("+2502.0378+12133.8681/", out double dmLat, out double dmLon, out _) &&
+           Math.Abs(dmLat - 25.03396) < 0.001 && Math.Abs(dmLon - 121.56447) < 0.001,
+        "20A ISO 6709 DDMM.MMMM 解析失敗");
+    string tradTest = TaiwanReverseGeocoderService.ToTraditionalChinese("台湾台北市信义区东门路12号");
+    Assert(tradTest.Contains("灣") && tradTest.Contains("義") && tradTest.Contains("區") && tradTest.Contains("東") && tradTest.Contains("號"),
+        $"20A Windows LCMapStringEx 繁體轉換失敗，實際: {tradTest}");
+
+    // 20B：真實線上反向地理編碼（Nominatim -> 台灣郵政格式）+ 磁碟永久快取離線命中 + 429 限流自動回退 BigDataCloud
+    string geoCacheFile = Path.Combine(workRoot, "stage20_geocode_cache.json");
+    using (var liveGeocoder = new TaiwanReverseGeocoderService(customCacheFilePath: geoCacheFile))
+    {
+        string? addrTaipei = await liveGeocoder.ResolveAddressAsync(25.033964, 121.564468);
+        string? addrSunMoon = await liveGeocoder.ResolveAddressAsync(23.8517, 120.9159);
+        string? addrTaichung = await liveGeocoder.ResolveAddressAsync(24.1618, 120.6469);
+        string? addrTokyo = await liveGeocoder.ResolveAddressAsync(35.658581, 139.745433);
+        liveGeocoder.FlushCacheToDiskSafe();
+
+        Assert(!string.IsNullOrWhiteSpace(addrTaipei) && addrTaipei.StartsWith("台灣 ", StringComparison.Ordinal) &&
+               addrTaipei.Contains("信義區", StringComparison.Ordinal) && addrTaipei.Contains("市府路", StringComparison.Ordinal) &&
+               addrTaipei.Contains("45號", StringComparison.Ordinal),
+            $"20B 台北101台灣格式地址不符預期，實際: {addrTaipei}");
+        Assert(!string.IsNullOrWhiteSpace(addrSunMoon) && addrSunMoon.StartsWith("台灣 ", StringComparison.Ordinal) &&
+               addrSunMoon.Contains("南投縣", StringComparison.Ordinal) && addrSunMoon.Contains("魚池鄉", StringComparison.Ordinal) &&
+               addrSunMoon.Contains("日月村", StringComparison.Ordinal) && !addrSunMoon.Contains("公廁", StringComparison.Ordinal),
+            $"20B 日月潭台灣格式地址不符預期（且不可含公廁雜訊），實際: {addrSunMoon}");
+        Assert(!string.IsNullOrWhiteSpace(addrTaichung) && addrTaichung.StartsWith("台灣 ", StringComparison.Ordinal) &&
+               addrTaichung.Contains("西屯區", StringComparison.Ordinal) && addrTaichung.Contains("99號", StringComparison.Ordinal),
+            $"20B 台中七期台灣格式地址不符預期，實際: {addrTaichung}");
+        Assert(!string.IsNullOrWhiteSpace(addrTokyo) && addrTokyo.Contains("日本", StringComparison.Ordinal) &&
+               addrTokyo.Contains("東京都", StringComparison.Ordinal) && addrTokyo.Contains("港區", StringComparison.Ordinal),
+            $"20B 東京繁中大到小地址不符預期，實際: {addrTokyo}");
+
+        Console.WriteLine($"  -> 20B 真實台灣地址轉換通過：\n     · 台北：{addrTaipei}\n     · 南投：{addrSunMoon}\n     · 台中：{addrTaichung}\n     · 東京：{addrTokyo}");
+    }
+
+    // 離線重載磁碟快取驗證（EnableNetwork=false 必須 0ms 100% 命中！）
+    using (var offlineGeocoder = new TaiwanReverseGeocoderService(
+        new ReverseGeocoderEndpoints { EnableNetwork = false },
+        customCacheFilePath: geoCacheFile))
+    {
+        string? c1 = await offlineGeocoder.ResolveAddressAsync(25.033964, 121.564468);
+        string? c2 = await offlineGeocoder.ResolveAddressAsync(23.8517, 120.9159);
+        Assert(!string.IsNullOrWhiteSpace(c1) && c1.Contains("信義區", StringComparison.Ordinal) &&
+               !string.IsNullOrWhiteSpace(c2) && c2.Contains("南投縣", StringComparison.Ordinal),
+            "20B 磁碟永久快取離線重載失敗！");
+    }
+
+    // 429 限流自動回退 BigDataCloud 實機本機 HTTP 協定測試
+    using (var mockGeoListener = new TcpListener(IPAddress.Loopback, 0))
+    {
+        mockGeoListener.Start();
+        int mockPort = ((IPEndPoint)mockGeoListener.LocalEndpoint).Port;
+        using var mockCts = new CancellationTokenSource();
+        var mockServerTask = Task.Run(async () =>
+        {
+            while (!mockCts.IsCancellationRequested)
+            {
+                TcpClient cli;
+                try { cli = await mockGeoListener.AcceptTcpClientAsync(mockCts.Token); }
+                catch { break; }
+                _ = Task.Run(async () =>
+                {
+                    using (cli)
+                    using (NetworkStream ns = cli.GetStream())
+                    using (var rdr = new StreamReader(ns, Encoding.ASCII, false, 2048, true))
+                    {
+                        string? reqLine = await rdr.ReadLineAsync();
+                        while (!string.IsNullOrEmpty(await rdr.ReadLineAsync())) { }
+                        string body;
+                        string status;
+                        if (reqLine != null && reqLine.Contains("/nom", StringComparison.Ordinal))
+                        {
+                            status = "429 Too Many Requests";
+                            body = "{\"error\":\"rate limited\"}";
+                        }
+                        else
+                        {
+                            status = "200 OK";
+                            body = "{\"countryName\":\"中華民國\",\"countryCode\":\"TW\",\"principalSubdivision\":\"臺北市\",\"city\":\"臺北市\",\"locality\":\"大安區\",\"postcode\":\"106\"}";
+                        }
+                        byte[] b = Encoding.UTF8.GetBytes(body);
+                        byte[] h = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {b.Length}\r\nConnection: close\r\n\r\n");
+                        await ns.WriteAsync(h);
+                        await ns.WriteAsync(b);
+                    }
+                });
+            }
+        });
+
+        using var fallbackGeocoder = new TaiwanReverseGeocoderService(
+            new ReverseGeocoderEndpoints
+            {
+                NominatimReverseBaseUrl = $"http://127.0.0.1:{mockPort}/nom",
+                BigDataCloudReverseBaseUrl = $"http://127.0.0.1:{mockPort}/bdc",
+                NominatimMinIntervalMs = 0
+            },
+            customCacheFilePath: Path.Combine(workRoot, "stage20_fallback_cache.json"));
+
+        string? fbAddr = await fallbackGeocoder.ResolveAddressAsync(25.0265, 121.5435);
+        mockCts.Cancel();
+        mockGeoListener.Stop();
+        try { await mockServerTask; } catch { }
+        Assert(fbAddr == "台灣 106 臺北市大安區", $"20B Nominatim 429 備援回退 BigDataCloud 失敗，實際: {fbAddr}");
+        Console.WriteLine($"  -> 20B 磁碟永久快取離線命中與 Nominatim 429 -> BigDataCloud 備援轉換 ({fbAddr}) 通過！");
+    }
+
+    // 20C：完整 JobQueueManager 端到端執行 -> 驗證 .srt（UTF-8 無 BOM + FFmpeg SubRip 嚴格解析 0 錯誤 + 全部 EXIF + 台灣地址）與刪主影片後一鍵升級舊 Part SRT！
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+
+    var q20 = new JobQueueManager(hwService);
+    var job20 = q20.EnqueueNewJob(
+        s20In, s20Out, "1080p60_8bit_mp4", "auto", 1.5,
+        cleanCacheOnComplete: true, pauseAfterEachPart: false, directMergeWhenRamFull: true);
+    q20.StartOrResumeQueue();
+    await q20.WaitForIdleAsync();
+
+    Assert(job20.Status == JobStatus.Completed && job20.CompletedItems == 3 && job20.FailedItems == 0 && job20.Parts.Count == 1,
+        $"20C 端到端任務必須 100% 完成，實際 Status={job20.Status}, Completed={job20.CompletedItems}, Err={job20.LastError}");
+
+    PartResult p20 = job20.Parts[0];
+    Assert(File.Exists(p20.SrtSubtitlePath), "20C 缺少 .srt 字幕檔");
+    byte[] srtRaw = File.ReadAllBytes(p20.SrtSubtitlePath);
+    Assert(!(srtRaw.Length >= 3 && srtRaw[0] == 0xEF && srtRaw[1] == 0xBB && srtRaw[2] == 0xBF), "20C .srt 必須為 UTF-8 無 BOM");
+
+    string srtText = Encoding.UTF8.GetString(srtRaw);
+    Assert(srtText.Contains("2025-05-12 14:32:08.421", StringComparison.Ordinal) && srtText.Contains("+08:00", StringComparison.Ordinal),
+        $"20C SRT 缺少精確次秒與時區資訊：\n{srtText}");
+    Assert(srtText.Contains("臺北市信義區", StringComparison.Ordinal) && srtText.Contains("南投縣魚池鄉日月村", StringComparison.Ordinal) && srtText.Contains("臺中市西屯區", StringComparison.Ordinal),
+        $"20C SRT 缺少台灣標準格式地址：\n{srtText}");
+    Assert(srtText.Contains("Apple iPhone 15 Pro", StringComparison.Ordinal) && srtText.Contains("SONY ILCE-7RM5", StringComparison.Ordinal) && srtText.Contains("iPhone 16 Pro Max", StringComparison.Ordinal),
+        $"20C SRT 缺少完整相機機型：\n{srtText}");
+    Assert(srtText.Contains("FE 24-70mm F2.8 GM II", StringComparison.Ordinal) && srtText.Contains("ISO 80", StringComparison.Ordinal) && srtText.Contains("1/500s", StringComparison.Ordinal),
+        $"20C SRT 缺少鏡頭與曝光參數：\n{srtText}");
+    Assert(srtText.Contains("Software=17.4.1", StringComparison.Ordinal) && srtText.Contains("王小明", StringComparison.Ordinal) &&
+           srtText.Contains("台北101午後散步", StringComparison.Ordinal) && srtText.Contains("台中七期夜景", StringComparison.Ordinal),
+        $"20C SRT 缺少完整 EXIF / 影片描述標籤：\n{srtText}");
+    Assert(srtText.Contains("海拔 +42.5m", StringComparison.Ordinal) && srtText.Contains("方位 東北52°", StringComparison.Ordinal) && srtText.Contains("海拔 +88.5m", StringComparison.Ordinal),
+        $"20C SRT 缺少 GPS 海拔與方位角資訊：\n{srtText}");
+
+    // FFmpeg 嚴格 SubRip 剖析驗證（0 錯誤、0 警告）
+    var srtCheck20 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-hide_banner", "-loglevel", "error", "-i", PortableEnvironment.ToFfmpegFileUrl(p20.SrtSubtitlePath), "-f", "webvtt", "-"
+    ]);
+    Assert(srtCheck20.ExitCode == 0 && string.IsNullOrWhiteSpace(srtCheck20.StandardError) && srtCheck20.StandardOutput.Contains("WEBVTT"),
+        $"20C FFmpeg 解析升級版 SRT 失敗: {srtCheck20.StandardError}");
+
+    // 驗證 CSV 含完整 24 欄位與台灣地址／EXIF 明細
+    string csvText20 = File.ReadAllText(p20.FullTimelineCsvPath, Encoding.UTF8);
+    Assert(csvText20.Contains("台灣格式地址,GPS座標,完整EXIF與媒體標籤", StringComparison.Ordinal) &&
+           csvText20.Contains("臺北市信義區", StringComparison.Ordinal) &&
+           csvText20.Contains("王小明", StringComparison.Ordinal),
+        "20C CSV 缺少新增之台灣地址或 EXIF 欄位！");
+
+    // 驗證「主影片已上傳刪除 + 舊版簡略 SRT」時，一鍵呼叫 RegeneratePartSidecarsWithFullMetadataAsync 免重轉影片即刻升級為完整版 SRT！
+    File.Delete(p20.VideoOutputPath);
+    p20.LocalVideoDeletedByUser = true;
+    File.WriteAllText(p20.SrtSubtitlePath, "1\n00:00:00,000 --> 00:00:01,000\nOLD_STUB\n\n", PortableEnvironment.Utf8NoBom);
+    foreach (MediaItem mi in job20.Items)
+    {
+        mi.ResolvedLocationAddress = null;
+        mi.GpsLatitude = null;
+        mi.GpsLongitude = null;
+        mi.CameraModel = null;
+    }
+
+    var (regenOk, regenMsg, regenOutcome) = await q20.RegeneratePartSidecarsWithFullMetadataAsync(job20.JobId, 1);
+    Assert(regenOk && regenOutcome != null && regenOutcome.GpsItemCount == 3 && regenOutcome.ResolvedTaiwanAddressCount == 3,
+        $"20C 一鍵升級歷史 Part SRT 失敗: ok={regenOk}, msg={regenMsg}");
+    Assert(!File.Exists(p20.VideoOutputPath), "20C 一鍵升級 SRT 絕不可重建已刪除之主影片！");
+    string upgradedSrt = File.ReadAllText(p20.SrtSubtitlePath, Encoding.UTF8);
+    Assert(!upgradedSrt.Contains("OLD_STUB", StringComparison.Ordinal) &&
+           upgradedSrt.Contains("臺北市信義區", StringComparison.Ordinal) &&
+           upgradedSrt.Contains("南投縣魚池鄉日月村", StringComparison.Ordinal) &&
+           upgradedSrt.Contains("台中七期夜景", StringComparison.Ordinal),
+        "20C 一鍵升級後 SRT 未完整還原全部 EXIF 與台灣地址！");
+
+    Console.WriteLine($"  -> 20C 完整典藏版 SRT (3 筆含照片 EXIF/GPS 與影片 ISO 6709)、CSV 與刪檔後一鍵升級歷史 SRT 驗證 100% 通過（FFmpeg SubRip 0 錯誤）！");
 
     if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
     if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);

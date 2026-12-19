@@ -250,7 +250,7 @@
                                           Content="每完成 1 個 Part 即自動暫停（方便先上傳雲端並刪除此 Part 騰出空間後再繼續）"/>
                                 <CheckBox Style="{StaticResource ModernCheckBoxStyle}"
                                           IsChecked="{Binding DirectMergeWhenRamFull}"
-                                          ToolTip="大記憶體零 SSD 損耗模式（32GB 以上自動啟用，128GB 主機最高運用 ~84 GiB 並自動保留 ≥14 GiB 防 Swap）：照片、影片與錄音全程於 RAM 轉碼暫存，達水位即由記憶體直接單趟無損封裝落地為最終 Part（1.0× 寫入零 SSD 中繼檔）；取消勾選時仍用大記憶體緩衝，滿載則順序落盤以湊滿 250 GB 單卷。"
+                                          ToolTip="大記憶體零 SSD 損耗模式（32GB 以上自動啟用原生 VirtualAlloc/VirtualFree，128GB 主機最高運用 ~72 GiB 並自動保留 ≥18 GiB 實體與 Commit 餘裕防 Swap）：照片、影片與錄音全程於 RAM 轉碼暫存，達水位即由記憶體直接單趟無損封裝落地為最終 Part（1.0× 寫入零 SSD 中繼檔）；取消勾選時仍用大記憶體緩衝，滿載則順序落盤並即刻歸還記憶體以湊滿 250 GB 單卷。"
                                           Content="🧠 極致大記憶體零中繼寫入（RAM 滿即直出成卷，大幅降低 SSD 損耗）"/>
                             </StackPanel>
                         </Border>
@@ -526,8 +526,14 @@
                                             IsEnabled="{Binding HasSelectedPartSrt}"
                                             Style="{StaticResource ModernButtonStyle}"
                                             Margin="0,2,6,2"
-                                            ToolTip="開啟與影片同名之 .srt 字幕備註檔（VLC / PotPlayer / YouTube CC 字幕直接支援）"
+                                            ToolTip="開啟與影片同名之完整典藏版 .srt 字幕檔（含拍攝時間、全部 EXIF 與台灣格式 GPS 地址，VLC / PotPlayer / YouTube CC 字幕直接支援）"
                                             Click="BtnOpenSrt_Click"/>
+                                    <Button Content="✨ 升級詳細 SRT"
+                                            IsEnabled="{Binding CanUpgradeSelectedPartSrt}"
+                                            Style="{StaticResource ModernButtonStyle}"
+                                            Margin="0,2,6,2"
+                                            ToolTip="免重轉影片！立即從原始檔案補讀所有 EXIF 資訊並將 GPS 座標轉為台灣格式地址，升級此 Part 的 .srt 字幕與完整時間軸清單（即使本機主影片已上傳刪除亦可用！）"
+                                            Click="BtnUpgradePartSrt_Click"/>
                                     <Button Content="📊 完整清單(CSV)"
                                             IsEnabled="{Binding HasSelectedPartCsv}"
                                             Style="{StaticResource ModernButtonStyle}"

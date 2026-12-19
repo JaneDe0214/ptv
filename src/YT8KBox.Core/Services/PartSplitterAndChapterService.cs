@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using YT8KBox.Core.Models;
@@ -16,6 +17,13 @@ public sealed class PartSplitterAndChapterService
     public const int YouTubeHardLimitChars = 5000;
     private const int SafeMaxDescriptionBudget = 4900;
     private const long CriticalLowDiskBytes = 1536L * 1024L * 1024L;
+
+    private readonly TaiwanReverseGeocoderService _geocoder;
+
+    public PartSplitterAndChapterService(TaiwanReverseGeocoderService? geocoder = null)
+    {
+        _geocoder = geocoder ?? TaiwanReverseGeocoderService.Default;
+    }
 
     public sealed record PlannedPart(
         int PartNumber,
@@ -186,7 +194,7 @@ public sealed class PartSplitterAndChapterService
                 MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
 
                 int interimTotal = Math.Max(2, currentPartNo);
-                var sidecars = WritePartMetadataSidecars(
+                var sidecars = await WritePartMetadataSidecarsAsync(
                     outputFolder: job.OutputFolderPath,
                     stem: stem,
                     boxTitle: safeBaseName,
@@ -196,7 +204,9 @@ public sealed class PartSplitterAndChapterService
                     partItems: bucket,
                     useSubfolderMode: hasAnySubfoldersInRoot,
                     videoFileSizeBytes: actualBytes,
-                    actualPartDurationSeconds: actualDur);
+                    actualPartDurationSeconds: actualDur,
+                    progress: progress,
+                    ct: ct).ConfigureAwait(false);
 
                 produced.Add(new PartResult
                 {
@@ -295,7 +305,7 @@ public sealed class PartSplitterAndChapterService
 
                 MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
 
-                var sidecars = WritePartMetadataSidecars(
+                var sidecars = await WritePartMetadataSidecarsAsync(
                     outputFolder: job.OutputFolderPath,
                     stem: stem,
                     boxTitle: safeBaseName,
@@ -305,7 +315,9 @@ public sealed class PartSplitterAndChapterService
                     partItems: bucket,
                     useSubfolderMode: hasAnySubfoldersInRoot,
                     videoFileSizeBytes: actualBytes,
-                    actualPartDurationSeconds: actualDur);
+                    actualPartDurationSeconds: actualDur,
+                    progress: progress,
+                    ct: ct).ConfigureAwait(false);
 
                 produced.Add(new PartResult
                 {
@@ -485,7 +497,7 @@ public sealed class PartSplitterAndChapterService
 
                             MoveFileExtendedWithRetry(tempVideoPath, finalVideoPath);
 
-                            var sidecars = WritePartMetadataSidecars(
+                            var sidecars = await WritePartMetadataSidecarsAsync(
                                 outputFolder: job.OutputFolderPath,
                                 stem: stem,
                                 boxTitle: safeBaseName,
@@ -495,7 +507,9 @@ public sealed class PartSplitterAndChapterService
                                 partItems: bucket,
                                 useSubfolderMode: hasAnySubfoldersInRoot,
                                 videoFileSizeBytes: actualBytes,
-                                actualPartDurationSeconds: actualDur);
+                                actualPartDurationSeconds: actualDur,
+                                progress: progress,
+                                ct: ct).ConfigureAwait(false);
 
                             var partResult = new PartResult
                             {
@@ -587,7 +601,7 @@ public sealed class PartSplitterAndChapterService
 
                             MoveFileExtendedWithRetry(staged.TempMergedVideoPath, finalVideoPath);
 
-                            var sidecars = WritePartMetadataSidecars(
+                            var sidecars = await WritePartMetadataSidecarsAsync(
                                 outputFolder: job.OutputFolderPath,
                                 stem: stem,
                                 boxTitle: safeBaseName,
@@ -597,7 +611,9 @@ public sealed class PartSplitterAndChapterService
                                 partItems: staged.Items,
                                 useSubfolderMode: hasAnySubfoldersInRoot,
                                 videoFileSizeBytes: staged.FileSize,
-                                actualPartDurationSeconds: staged.ActualDuration);
+                                actualPartDurationSeconds: staged.ActualDuration,
+                                progress: progress,
+                                ct: ct).ConfigureAwait(false);
 
                             var builtPart = new PartResult
                             {
@@ -701,7 +717,7 @@ public sealed class PartSplitterAndChapterService
                         if (videoExistsOnDisk)
                         {
                             string currentStem = Path.GetFileNameWithoutExtension(pr.VideoOutputPath);
-                            var sidecars = WritePartMetadataSidecars(
+                            var sidecars = await WritePartMetadataSidecarsAsync(
                                 outputFolder: job.OutputFolderPath,
                                 stem: currentStem,
                                 boxTitle: safeBaseName,
@@ -711,7 +727,9 @@ public sealed class PartSplitterAndChapterService
                                 partItems: partItems,
                                 useSubfolderMode: hasAnySubfoldersInRoot,
                                 videoFileSizeBytes: pr.FileSizeBytes,
-                                actualPartDurationSeconds: pr.TotalDurationSeconds);
+                                actualPartDurationSeconds: pr.TotalDurationSeconds,
+                                progress: progress,
+                                ct: ct).ConfigureAwait(false);
                             pr.DescriptionOutputPath = sidecars.DescPath;
                             pr.SrtSubtitlePath = sidecars.SrtPath;
                             pr.FullTimelineTxtPath = sidecars.TxtPath;
@@ -1813,14 +1831,167 @@ public sealed class PartSplitterAndChapterService
         return current;
     }
 
-    private sealed record SidecarWriteOutcome(
+    public sealed record SidecarWriteOutcome(
         string YouTubeDescription,
         string DescPath,
         string SrtPath,
         string TxtPath,
-        string CsvPath);
+        string CsvPath,
+        int EnrichedItemCount = 0,
+        int GpsItemCount = 0,
+        int ResolvedTaiwanAddressCount = 0);
 
-    private SidecarWriteOutcome WritePartMetadataSidecars(
+    /// <summary>
+    /// 針對單一 Part 內所有媒體項目並行解析完整 EXIF／IPTC／XMP／QuickTime／FFprobe 資訊，並批次將 GPS 座標查詢為台灣標準郵政地址格式（具約 11m 格點去重與磁碟快取）
+    /// </summary>
+    public async Task<(Dictionary<int, MediaRichMetadata> MetadataMap, int GpsItemCount, int ResolvedAddressCount)> EnrichPartItemsMetadataAndGeocodeAsync(
+        IReadOnlyList<MediaItem> partItems,
+        IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
+        int displayPartNo = 1,
+        int displayTotal = 1,
+        CancellationToken ct = default,
+        TaiwanReverseGeocoderService? geocoderOverride = null)
+    {
+        var resultMap = new Dictionary<int, MediaRichMetadata>(partItems.Count);
+        if (partItems.Count == 0)
+            return (resultMap, 0, 0);
+
+        TaiwanReverseGeocoderService geocoder = geocoderOverride ?? _geocoder;
+        progress?.Report((displayPartNo, displayTotal, $"正在解析第 {displayPartNo} 卷完整 EXIF 與媒體中繼資料 ({partItems.Count} 個項目)..."));
+
+        // 依實體來源去重（避免超長影片分段1/分段2 重複呼叫 ffprobe）
+        var distinctSources = new Dictionary<string, MediaItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (MediaItem item in partItems)
+        {
+            string srcKey = item.IsInsideContainer
+                ? $"{item.ContainerSourcePath}::{item.ContainerInternalPath}"
+                : item.FullPath;
+            distinctSources.TryAdd(srcKey, item);
+        }
+
+        var extractedBySource = new ConcurrentDictionary<string, MediaRichMetadata>(StringComparer.OrdinalIgnoreCase);
+        int maxDeg = Math.Clamp(Environment.ProcessorCount / 2, 2, 8);
+        await Parallel.ForEachAsync(distinctSources, new ParallelOptions
+        {
+            MaxDegreeOfParallelism = maxDeg,
+            CancellationToken = ct
+        }, async (kv, token) =>
+        {
+            MediaRichMetadata rich = await MediaRichMetadataService.ExtractFullMetadataAsync(kv.Value, token).ConfigureAwait(false);
+            extractedBySource[kv.Key] = rich;
+        }).ConfigureAwait(false);
+
+        var coordsToResolve = new List<(double Lat, double Lon)>();
+        int gpsCount = 0;
+
+        foreach (MediaItem item in partItems)
+        {
+            string srcKey = item.IsInsideContainer
+                ? $"{item.ContainerSourcePath}::{item.ContainerInternalPath}"
+                : item.FullPath;
+            if (!extractedBySource.TryGetValue(srcKey, out MediaRichMetadata? rich))
+                continue;
+
+            resultMap[item.Index] = rich;
+            MediaRichMetadataService.CopyLightFieldsToMediaItem(item, rich);
+
+            if (rich.HasGps)
+            {
+                gpsCount++;
+                if (string.IsNullOrWhiteSpace(rich.TaiwanFormattedAddress))
+                {
+                    coordsToResolve.Add((rich.GpsLatitude!.Value, rich.GpsLongitude!.Value));
+                }
+            }
+        }
+
+        if (coordsToResolve.Count > 0 && !ct.IsCancellationRequested)
+        {
+            var resolvedMap = await geocoder.ResolveBatchAsync(
+                coordsToResolve,
+                progressCallback: (done, total) =>
+                {
+                    if (done == 1 || done % 3 == 0 || done == total)
+                    {
+                        progress?.Report((displayPartNo, displayTotal, $"正在查詢第 {displayPartNo} 卷台灣格式 GPS 地址 ({done}/{total} 處地點)..."));
+                    }
+                },
+                ct: ct).ConfigureAwait(false);
+
+            foreach (MediaItem item in partItems)
+            {
+                if (!resultMap.TryGetValue(item.Index, out MediaRichMetadata? rich) || !rich.HasGps)
+                    continue;
+                if (string.IsNullOrWhiteSpace(rich.TaiwanFormattedAddress))
+                {
+                    string gridKey = TaiwanReverseGeocoderService.BuildGridCacheKey(rich.GpsLatitude!.Value, rich.GpsLongitude!.Value);
+                    if (resolvedMap.TryGetValue(gridKey, out string? addr) && !string.IsNullOrWhiteSpace(addr))
+                    {
+                        rich.TaiwanFormattedAddress = addr;
+                        item.ResolvedLocationAddress = addr;
+                    }
+                }
+            }
+        }
+
+        int resolvedCount = resultMap.Values.Count(m => !string.IsNullOrWhiteSpace(m.TaiwanFormattedAddress));
+        return (resultMap, gpsCount, resolvedCount);
+    }
+
+    /// <summary>
+    /// 免重轉影片，立即針對任一已成卷 Part 重新讀取所有完整 EXIF 與台灣格式 GPS 地址並升級其 .srt、完整時間軸 TXT/CSV 與 YouTube 說明（即使本機主影片已上傳刪除亦可用！）
+    /// </summary>
+    public async Task<SidecarWriteOutcome> RegeneratePartSidecarsAsync(
+        BoxJob job,
+        PartResult targetPart,
+        IReadOnlyList<MediaItem> partItems,
+        bool hasAnySubfoldersInRoot,
+        IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
+        CancellationToken ct = default,
+        TaiwanReverseGeocoderService? geocoderOverride = null)
+    {
+        if (partItems.Count == 0)
+            throw new InvalidOperationException($"Part {targetPart.PartNumber:D2} 沒有可產生字幕的已完成媒體項目。");
+
+        string outputFolder = PortableEnvironment.TryRelocatePortablePath(job.OutputFolderPath, isDirectory: true);
+        Directory.CreateDirectory(PortableEnvironment.ToExtendedSyntaxPath(outputFolder));
+
+        QualityPreset preset = QualityPreset.GetByIdOrDefault(job.QualityPresetId);
+        string rootFolderName = PortableEnvironment.ExtractFolderDisplayTitle(job.SourceFolderPath);
+        string safeBaseName = PortableEnvironment.SanitizeSafeFileName(
+            string.IsNullOrWhiteSpace(job.Title) ? rootFolderName : job.Title,
+            maxTextElements: 100);
+        string boxTag = preset.Is8K ? "8K" : $"{preset.Height}p";
+        int totalParts = Math.Max(targetPart.TotalParts, job.Parts.Count);
+        int partDigits = Math.Max(2, Math.Max(totalParts, targetPart.PartNumber).ToString(CultureInfo.InvariantCulture).Length);
+
+        string stem;
+        if (!string.IsNullOrWhiteSpace(targetPart.SrtSubtitlePath))
+            stem = Path.GetFileNameWithoutExtension(targetPart.SrtSubtitlePath);
+        else if (!string.IsNullOrWhiteSpace(targetPart.VideoOutputPath))
+            stem = Path.GetFileNameWithoutExtension(targetPart.VideoOutputPath);
+        else
+            stem = totalParts > 1
+                ? $"{safeBaseName}_{boxTag}箱{job.LockedOutputCollisionTag ?? string.Empty}_Part{targetPart.PartNumber.ToString($"D{partDigits}", CultureInfo.InvariantCulture)}"
+                : $"{safeBaseName}_{boxTag}箱{job.LockedOutputCollisionTag ?? string.Empty}";
+
+        return await WritePartMetadataSidecarsAsync(
+            outputFolder: outputFolder,
+            stem: stem,
+            boxTitle: safeBaseName,
+            rootFolderDisplayName: rootFolderName,
+            partNumber: targetPart.PartNumber,
+            totalParts: Math.Max(1, totalParts),
+            partItems: partItems,
+            useSubfolderMode: hasAnySubfoldersInRoot,
+            videoFileSizeBytes: targetPart.FileSizeBytes,
+            actualPartDurationSeconds: targetPart.TotalDurationSeconds,
+            progress: progress,
+            ct: ct,
+            geocoderOverride: geocoderOverride).ConfigureAwait(false);
+    }
+
+    private async Task<SidecarWriteOutcome> WritePartMetadataSidecarsAsync(
         string outputFolder,
         string stem,
         string boxTitle,
@@ -1830,8 +2001,14 @@ public sealed class PartSplitterAndChapterService
         IReadOnlyList<MediaItem> partItems,
         bool useSubfolderMode,
         long videoFileSizeBytes,
-        double actualPartDurationSeconds)
+        double actualPartDurationSeconds,
+        IProgress<(int CurrentPart, int TotalParts, string Message)>? progress = null,
+        CancellationToken ct = default,
+        TaiwanReverseGeocoderService? geocoderOverride = null)
     {
+        var (richMap, gpsCount, resolvedAddrCount) = await EnrichPartItemsMetadataAndGeocodeAsync(
+            partItems, progress, partNumber, totalParts, ct, geocoderOverride).ConfigureAwait(false);
+
         string descPath = Path.Combine(outputFolder, stem + "_YouTube說明導航.txt");
         string srtPath = Path.Combine(outputFolder, stem + ".srt");
         string txtPath = Path.Combine(outputFolder, stem + "_完整時間軸清單.txt");
@@ -1846,7 +2023,7 @@ public sealed class PartSplitterAndChapterService
             useSubfolderMode: useSubfolderMode,
             actualPartDurationSeconds: actualPartDurationSeconds);
 
-        string srtText = GenerateSrtSubtitle(partItems, actualPartDurationSeconds);
+        string srtText = GenerateSrtSubtitle(partItems, actualPartDurationSeconds, richMap);
         string fullTxt = GenerateFullTimelineTxt(
             boxTitle: boxTitle,
             partNumber: partNumber,
@@ -1854,8 +2031,9 @@ public sealed class PartSplitterAndChapterService
             partItems: partItems,
             videoFileSizeBytes: videoFileSizeBytes,
             actualPartDurationSeconds: actualPartDurationSeconds,
-            srtFileName: Path.GetFileName(srtPath));
-        string fullCsv = GenerateFullTimelineCsv(partNumber, partItems, actualPartDurationSeconds);
+            srtFileName: Path.GetFileName(srtPath),
+            richMetadataMap: richMap);
+        string fullCsv = GenerateFullTimelineCsv(partNumber, partItems, actualPartDurationSeconds, richMap);
 
         // .txt 與 .srt 採 UTF-8 無 BOM（嚴格符合 YouTube captions.insert 與現代播放器規範）；
         // .csv 採 UTF-8 含 BOM，讓 Windows Excel 直接雙擊開啟時中文 100% 不亂碼！
@@ -1864,7 +2042,7 @@ public sealed class PartSplitterAndChapterService
         PortableEnvironment.AtomicWriteAllText(txtPath, fullTxt);
         PortableEnvironment.AtomicWriteAllText(csvPath, fullCsv, includeUtf8Bom: true);
 
-        return new SidecarWriteOutcome(ytDesc, descPath, srtPath, txtPath, csvPath);
+        return new SidecarWriteOutcome(ytDesc, descPath, srtPath, txtPath, csvPath, richMap.Count, gpsCount, resolvedAddrCount);
     }
 
     private static void AddPartPathsToSet(HashSet<string> set, PartResult part)
@@ -1932,43 +2110,110 @@ public sealed class PartSplitterAndChapterService
     }
 
     /// <summary>
-    /// 產生與影片同名之標準 SubRip (.srt) 字幕備註檔（UTF-8 無 BOM，零遺漏列出每張照片、影片與錄音的編號、拍攝時間、規格與檔案路徑）：
-    /// 1. 支援 VLC / PotPlayer / MPC-HC / MPV / Kodi / Infuse 自動掛載，且完全不燒死於 8K 畫面上。
-    /// 2. 100% 相容 YouTube Data API v3 captions.insert，上傳後於 YouTube 開啟 [CC 字幕] 即可逐筆查看所有檔案詳細資訊！
+    /// 產生與影片同名之完整典藏版 SubRip (.srt) 字幕備註檔（UTF-8 無 BOM）：
+    /// 1. 完整保留每張照片／影片／錄音之編號、精確拍攝時間（含次秒／時區／時間來源）、詳細媒體規格與檔案大小、完整相對路徑與檔案時間。
+    /// 2. 具備 GPS 座標時自動呈現「台灣標準郵政地址格式」＋精確經緯度／海拔／方位角／移動速度。
+    /// 3. 完整收錄相機廠牌、機型、鏡頭、光圈／快門／ISO／焦距／曝光補償／白平衡／閃光燈／測光，以及檔案內其餘所有可讀 EXIF / IPTC / XMP / QuickTime / FFprobe 標籤（零遺漏！）。
+    /// 4. 100% 相容 VLC / PotPlayer / MPC-HC / MPV / Kodi / Infuse 與 YouTube Data API v3 captions.insert（無空行、無未跳脫尖括號或時間箭頭）。
     /// </summary>
     public string GenerateSrtSubtitle(
         IReadOnlyList<MediaItem> partItems,
-        double? actualPartDurationSeconds = null)
+        double? actualPartDurationSeconds = null,
+        IReadOnlyDictionary<int, MediaRichMetadata>? richMetadataMap = null)
     {
         var timeline = ComputeAlignedItemTimeRanges(partItems, actualPartDurationSeconds);
         if (timeline.Count == 0)
             return string.Empty;
 
         int total = timeline.Count;
-        var sb = new StringBuilder(total * 140);
+        var sb = new StringBuilder(total * 320);
 
         foreach (AlignedTimelineEntry e in timeline)
         {
             MediaItem item = e.Item;
-            string kindLabel = FormatMediaKindZh(item.Kind);
-            string specLabel = BuildCompactMediaSpec(item);
-            string line1 = $"[{e.SequenceNumber}/{total}] {item.CaptureTime:yyyy-MM-dd HH:mm:ss} ｜ {kindLabel}" +
-                           (string.IsNullOrEmpty(specLabel) ? string.Empty : $" ({specLabel})");
+            MediaRichMetadata? rich = null;
+            richMetadataMap?.TryGetValue(item.Index, out rich);
 
+            var cueLines = new List<string>(8);
+
+            // 第 1 列：編號 + 精確拍攝時間(次秒/時區/來源) + 類型 + 完整媒體規格 + 原始檔案大小 + 副檔名
+            string captureTimeText = item.CaptureTime.Millisecond > 0
+                ? item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)
+                : item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+            string utcOff = !string.IsNullOrWhiteSpace(rich?.CaptureUtcOffset)
+                ? rich.CaptureUtcOffset!
+                : (item.CaptureUtcOffset ?? string.Empty);
+            string timeSrc = !string.IsNullOrWhiteSpace(item.TimeSource) ? item.TimeSource : string.Empty;
+            string timeMeta = (string.IsNullOrEmpty(utcOff), string.IsNullOrEmpty(timeSrc)) switch
+            {
+                (false, false) => $" ({utcOff}｜{timeSrc})",
+                (false, true) => $" ({utcOff})",
+                (true, false) => $" ({timeSrc})",
+                _ => string.Empty
+            };
+
+            string kindLabel = FormatMediaKindZh(item.Kind);
+            string detailedSpec = BuildDetailedMediaSpec(item, rich);
+            string sizePart = item.SourceFileSizeBytes > 0 ? FormatHumanBytes(item.SourceFileSizeBytes) : string.Empty;
+            string extPart = Path.GetExtension(item.IsInsideContainer ? item.ContainerInternalPath : item.FileName).ToUpperInvariant();
+
+            var line1Parts = new List<string>(5)
+            {
+                $"[{e.SequenceNumber}/{total}] {captureTimeText}{timeMeta}",
+                kindLabel
+            };
+            if (!string.IsNullOrEmpty(detailedSpec)) line1Parts.Add(detailedSpec);
+            if (!string.IsNullOrEmpty(sizePart)) line1Parts.Add(sizePart);
+            if (!string.IsNullOrEmpty(extPart)) line1Parts.Add(extPart);
+            cueLines.Add(SanitizeSrtLine(string.Join(" ｜ ", line1Parts)));
+
+            // 第 2 列：完整相對路徑（含光碟映像內部路徑）＋ 檔案系統修改時間（若與拍攝時間差異超過 1 天則附註保留）
             string rawPath = !string.IsNullOrWhiteSpace(item.RelativePath) ? item.RelativePath : item.FileName;
-            string line2 = SanitizeSrtLine(rawPath.Replace('\\', '/'));
+            string pathLine = $"檔案：{rawPath.Replace('\\', '/')}";
+            if (rich?.FileModifiedTime is DateTime fm && Math.Abs((fm - item.CaptureTime).TotalHours) >= 24.0)
+            {
+                pathLine += $" ｜ 檔案時間：{fm:yyyy-MM-dd HH:mm:ss}";
+            }
+            cueLines.Add(SanitizeSrtLine(pathLine));
+
+            // 第 3 列：地點（台灣格式標準地址 ＋ 精確 GPS 座標／海拔／方位角／速度）
+            string? locationLine = BuildLocationLine(item, rich);
+            if (!string.IsNullOrWhiteSpace(locationLine))
+            {
+                cueLines.Add(SanitizeSrtLine(locationLine));
+            }
+
+            // 第 4 列：拍攝器材（廠牌／機型／鏡頭）與主要拍攝參數（光圈／快門／ISO／焦距／補償／白平衡／閃光燈／測光）
+            string? cameraLine = BuildCameraAndExposureLine(item, rich);
+            if (!string.IsNullOrWhiteSpace(cameraLine))
+            {
+                cueLines.Add(SanitizeSrtLine(cameraLine));
+            }
+
+            // 第 5 列起：檔案內其餘所有可讀 EXIF / IPTC / XMP / QuickTime / FFprobe 完整標籤（零遺漏並依適當寬度優雅換行）
+            foreach (string extraLine in BuildWrappedExtraExifLines(item, rich))
+            {
+                string safeExtra = SanitizeSrtLine(extraLine);
+                if (!string.IsNullOrWhiteSpace(safeExtra))
+                    cueLines.Add(safeExtra);
+            }
 
             sb.Append(e.SequenceNumber.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append(FormatSrtTimestamp(e.StartMs)).Append(" --> ").Append(FormatSrtTimestamp(e.EndMs)).Append('\n');
-            sb.Append(SanitizeSrtLine(line1)).Append('\n');
-            sb.Append(line2).Append("\n\n");
+            foreach (string line in cueLines)
+            {
+                if (!string.IsNullOrWhiteSpace(line))
+                    sb.Append(line).Append('\n');
+            }
+            sb.Append('\n');
         }
 
         return sb.ToString();
     }
 
     /// <summary>
-    /// 產生完整零遺漏時間軸清單純文字版（不受 YouTube 5,000 字截斷，精確記錄每一張照片／影片／錄音的毫秒起訖時間、拍攝時間、解析度／編碼與路徑）
+    /// 產生完整零遺漏時間軸清單純文字版（不受 YouTube 5,000 字截斷，精確記錄每一張照片／影片／錄音的毫秒起訖時間、拍攝時間、器材、台灣格式地點、GPS、解析度／編碼與路徑）
     /// </summary>
     public string GenerateFullTimelineTxt(
         string boxTitle,
@@ -1977,7 +2222,8 @@ public sealed class PartSplitterAndChapterService
         IReadOnlyList<MediaItem> partItems,
         long videoFileSizeBytes,
         double? actualPartDurationSeconds = null,
-        string? srtFileName = null)
+        string? srtFileName = null,
+        IReadOnlyDictionary<int, MediaRichMetadata>? richMetadataMap = null)
     {
         var timeline = ComputeAlignedItemTimeRanges(partItems, actualPartDurationSeconds);
         if (timeline.Count == 0)
@@ -1992,7 +2238,7 @@ public sealed class PartSplitterAndChapterService
             ? actualPartDurationSeconds.Value
             : partItems.Sum(x => Math.Max(0.05, x.EncodedDurationSeconds));
 
-        var sb = new StringBuilder(timeline.Count * 160 + 512);
+        var sb = new StringBuilder(timeline.Count * 240 + 512);
         sb.AppendLine("================================================================================");
         sb.AppendLine(totalParts > 1
             ? $"  【{boxTitle} - Part {partNumber}/{totalParts}】完整零遺漏時間軸檔案清單"
@@ -2003,7 +2249,7 @@ public sealed class PartSplitterAndChapterService
         sb.AppendLine($"影片總長度  ：{FormatManifestTimestamp((long)Math.Round(totalDur * 1000.0))} ｜ 檔案大小：{videoFileSizeBytes / 1_000_000_000.0:F2} GB ({videoFileSizeBytes:N0} Bytes)");
         if (!string.IsNullOrWhiteSpace(srtFileName))
         {
-            sb.AppendLine($"配套字幕檔  ：{srtFileName}（與影片同名，VLC / PotPlayer / YouTube CC 字幕直接支援）");
+            sb.AppendLine($"配套字幕檔  ：{srtFileName}（與影片同名，含完整拍攝時間／EXIF／台灣格式地址／GPS，VLC / PotPlayer / YouTube CC 直接支援）");
         }
         sb.AppendLine("--------------------------------------------------------------------------------");
 
@@ -2011,21 +2257,36 @@ public sealed class PartSplitterAndChapterService
         foreach (AlignedTimelineEntry e in timeline)
         {
             MediaItem item = e.Item;
+            MediaRichMetadata? rich = null;
+            richMetadataMap?.TryGetValue(item.Index, out rich);
+
             double segSec = Math.Max(0.05, (e.EndMs - e.StartMs) / 1000.0);
             string kindLabel = FormatMediaKindZh(item.Kind);
-            string spec = BuildCompactMediaSpec(item);
+            string spec = BuildDetailedMediaSpec(item, rich);
             string sizeText = FormatHumanBytes(item.SourceFileSizeBytes);
             string timeSrc = string.IsNullOrWhiteSpace(item.TimeSource) ? "未知" : item.TimeSource;
             string relPath = !string.IsNullOrWhiteSpace(item.RelativePath) ? item.RelativePath : item.FileName;
+            string cam = ResolveCameraLabel(item, rich);
+            string addr = ResolveAddressLabel(item, rich);
+            string gps = BuildGpsDisplay(item, rich);
 
             sb.Append('#').Append(e.SequenceNumber.ToString($"D{digits}", CultureInfo.InvariantCulture))
               .Append(" | ").Append(FormatManifestTimestamp(e.StartMs)).Append(" - ").Append(FormatManifestTimestamp(e.EndMs))
               .Append(" (").Append(segSec.ToString("F2", CultureInfo.InvariantCulture)).Append("s)")
               .Append(" | ").Append(kindLabel)
-              .Append(" | 拍攝: ").Append(item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
-              .Append(" [").Append(timeSrc).Append(']');
+              .Append(" | 拍攝: ").Append(item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            string off = rich?.CaptureUtcOffset ?? item.CaptureUtcOffset ?? string.Empty;
+            if (!string.IsNullOrEmpty(off))
+                sb.Append(' ').Append(off);
+            sb.Append(" [").Append(timeSrc).Append(']');
             if (!string.IsNullOrEmpty(spec))
                 sb.Append(" | ").Append(spec);
+            if (!string.IsNullOrEmpty(cam))
+                sb.Append(" | 器材: ").Append(cam);
+            if (!string.IsNullOrEmpty(addr))
+                sb.Append(" | 地點: ").Append(addr);
+            if (!string.IsNullOrEmpty(gps))
+                sb.Append(" | GPS: ").Append(gps);
             sb.Append(" | ").Append(sizeText)
               .Append(" | ").AppendLine(relPath);
         }
@@ -2034,21 +2295,35 @@ public sealed class PartSplitterAndChapterService
     }
 
     /// <summary>
-    /// 產生完整零遺漏時間軸清單 CSV 試算表版（供 Excel / Google Sheets 快速搜尋與歸檔）
+    /// 產生完整零遺漏時間軸清單 CSV 試算表版（供 Excel / Google Sheets 快速搜尋與歸檔，含完整 EXIF、器材與台灣格式地點欄位）
     /// </summary>
     public string GenerateFullTimelineCsv(
         int partNumber,
         IReadOnlyList<MediaItem> partItems,
-        double? actualPartDurationSeconds = null)
+        double? actualPartDurationSeconds = null,
+        IReadOnlyDictionary<int, MediaRichMetadata>? richMetadataMap = null)
     {
         var timeline = ComputeAlignedItemTimeRanges(partItems, actualPartDurationSeconds);
-        var sb = new StringBuilder(timeline.Count * 160 + 256);
-        sb.AppendLine("Part,序號,開始時間,結束時間,區段秒數,類型,拍攝時間,時間來源,子資料夾,檔案名稱,完整相對路徑,原始寬度,原始高度,視訊編碼,音訊編碼,取樣率Hz,原始大小Bytes");
+        var sb = new StringBuilder(timeline.Count * 260 + 256);
+        sb.AppendLine("Part,序號,開始時間,結束時間,區段秒數,類型,拍攝時間,時間來源,子資料夾,檔案名稱,完整相對路徑,原始寬度,原始高度,視訊編碼,音訊編碼,取樣率Hz,原始大小Bytes,拍攝時區,拍攝器材,鏡頭型號,拍攝參數,台灣格式地址,GPS座標,完整EXIF與媒體標籤");
 
         foreach (AlignedTimelineEntry e in timeline)
         {
             MediaItem item = e.Item;
+            MediaRichMetadata? rich = null;
+            richMetadataMap?.TryGetValue(item.Index, out rich);
+
             double segSec = Math.Max(0.05, (e.EndMs - e.StartMs) / 1000.0);
+            string tz = rich?.CaptureUtcOffset ?? item.CaptureUtcOffset ?? string.Empty;
+            string cam = ResolveCameraLabel(item, rich);
+            string lens = !string.IsNullOrWhiteSpace(rich?.BuildLensDisplayLabel()) ? rich!.BuildLensDisplayLabel() : (item.LensModel ?? string.Empty);
+            string exp = !string.IsNullOrWhiteSpace(rich?.BuildCompactExposureSummary()) ? rich!.BuildCompactExposureSummary() : (item.ExposureSummary ?? string.Empty);
+            string addr = ResolveAddressLabel(item, rich);
+            string gps = BuildGpsDisplay(item, rich);
+            string allExifFlat = rich != null && rich.ExtraTags.Count > 0
+                ? string.Join(" | ", rich.ExtraTags.Select(kv => $"{kv.Key}={kv.Value}"))
+                : string.Empty;
+
             sb.Append(partNumber.ToString(CultureInfo.InvariantCulture)).Append(',')
               .Append(e.SequenceNumber.ToString(CultureInfo.InvariantCulture)).Append(',')
               .Append(CsvEscape(FormatManifestTimestamp(e.StartMs))).Append(',')
@@ -2065,11 +2340,202 @@ public sealed class PartSplitterAndChapterService
               .Append(CsvEscape(item.SourceVideoCodec)).Append(',')
               .Append(CsvEscape(item.AudioCodec)).Append(',')
               .Append(item.AudioSampleRate.ToString(CultureInfo.InvariantCulture)).Append(',')
-              .Append(item.SourceFileSizeBytes.ToString(CultureInfo.InvariantCulture))
+              .Append(item.SourceFileSizeBytes.ToString(CultureInfo.InvariantCulture)).Append(',')
+              .Append(CsvEscape(tz)).Append(',')
+              .Append(CsvEscape(cam)).Append(',')
+              .Append(CsvEscape(lens)).Append(',')
+              .Append(CsvEscape(exp)).Append(',')
+              .Append(CsvEscape(addr)).Append(',')
+              .Append(CsvEscape(gps)).Append(',')
+              .Append(CsvEscape(allExifFlat))
               .Append('\n');
         }
 
         return sb.ToString();
+    }
+
+    private static string BuildDetailedMediaSpec(MediaItem item, MediaRichMetadata? rich)
+    {
+        if (item.Kind == MediaKind.Audio)
+        {
+            var parts = new List<string>(5);
+            if (!string.IsNullOrWhiteSpace(item.AudioCodec)) parts.Add(item.AudioCodec.ToUpperInvariant());
+            if (item.AudioSampleRate > 0) parts.Add($"{item.AudioSampleRate / 1000.0:0.#}kHz");
+            if (item.AudioChannels > 0) parts.Add($"{item.AudioChannels}ch");
+            long br = rich?.BitrateBps > 0 ? rich.BitrateBps : item.SourceBitrateBps;
+            if (br > 0) parts.Add($"{br / 1000.0:0}kbps");
+            if (item.EncodedDurationSeconds > 0.05) parts.Add(FormatShortDuration(item.EncodedDurationSeconds));
+            return string.Join(" ", parts);
+        }
+
+        if (item.Kind == MediaKind.Video)
+        {
+            var parts = new List<string>(8);
+            if (item.SourceWidth > 0 && item.SourceHeight > 0) parts.Add($"{item.SourceWidth}×{item.SourceHeight}");
+            if (item.SourceFps > 0.5) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{item.SourceFps:0.##}fps"));
+            if (!string.IsNullOrWhiteSpace(item.SourceVideoCodec)) parts.Add(item.SourceVideoCodec);
+            if (!string.IsNullOrWhiteSpace(item.SourcePixFmt) && item.SourcePixFmt.Contains("10", StringComparison.Ordinal))
+                parts.Add("10-bit");
+            if (!string.IsNullOrWhiteSpace(item.ColorTransfer))
+            {
+                if (item.ColorTransfer.Contains("smpte2084", StringComparison.OrdinalIgnoreCase)) parts.Add("HDR10");
+                else if (item.ColorTransfer.Contains("arib-std-b67", StringComparison.OrdinalIgnoreCase)) parts.Add("HDR(HLG)");
+            }
+            if (item.IsInterlaced) parts.Add("交錯");
+            long br = rich?.BitrateBps > 0 ? rich.BitrateBps : item.SourceBitrateBps;
+            if (br >= 1_000_000) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{br / 1_000_000.0:F1}Mbps"));
+            else if (br >= 1000) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{br / 1000.0:0}kbps"));
+            if (item.HasAudioStream && !string.IsNullOrWhiteSpace(item.AudioCodec))
+            {
+                string aud = item.AudioCodec.ToUpperInvariant();
+                if (item.AudioSampleRate > 0) aud += $" {item.AudioSampleRate / 1000.0:0.#}kHz";
+                if (item.AudioChannels > 0) aud += $" {item.AudioChannels}ch";
+                parts.Add($"音訊:{aud}");
+            }
+            if (item.EncodedDurationSeconds > 0.05) parts.Add(FormatShortDuration(item.EncodedDurationSeconds));
+            return string.Join(" ", parts);
+        }
+
+        // 照片詳細規格（解析度 + 百萬畫素）
+        if (item.SourceWidth > 0 && item.SourceHeight > 0)
+        {
+            double mp = (item.SourceWidth * (double)item.SourceHeight) / 1_000_000.0;
+            return mp >= 0.5
+                ? string.Create(CultureInfo.InvariantCulture, $"{item.SourceWidth}×{item.SourceHeight} ({mp:F1}MP)")
+                : $"{item.SourceWidth}×{item.SourceHeight}";
+        }
+
+        return string.Empty;
+    }
+
+    private static string ResolveCameraLabel(MediaItem item, MediaRichMetadata? rich)
+    {
+        if (rich != null)
+        {
+            string lbl = rich.BuildCameraDisplayLabel();
+            if (!string.IsNullOrWhiteSpace(lbl)) return lbl;
+        }
+        string make = (item.CameraMake ?? string.Empty).Trim();
+        string model = (item.CameraModel ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(make)) return model;
+        if (string.IsNullOrEmpty(model)) return make;
+        return model.StartsWith(make, StringComparison.OrdinalIgnoreCase) ? model : $"{make} {model}";
+    }
+
+    private static string ResolveAddressLabel(MediaItem item, MediaRichMetadata? rich)
+    {
+        if (!string.IsNullOrWhiteSpace(rich?.TaiwanFormattedAddress))
+            return rich.TaiwanFormattedAddress!;
+        if (!string.IsNullOrWhiteSpace(item.ResolvedLocationAddress))
+            return item.ResolvedLocationAddress!;
+        if (!string.IsNullOrWhiteSpace(rich?.EmbeddedLocationText))
+            return TaiwanReverseGeocoderService.ToTraditionalChinese(rich.EmbeddedLocationText!);
+        return string.Empty;
+    }
+
+    private static string BuildGpsDisplay(MediaItem item, MediaRichMetadata? rich)
+    {
+        if (rich != null && rich.HasGps)
+            return rich.BuildGpsCoordinateDisplay();
+
+        if (item.GpsLatitude.HasValue && item.GpsLongitude.HasValue &&
+            TaiwanReverseGeocoderService.IsValidGpsCoordinate(item.GpsLatitude.Value, item.GpsLongitude.Value))
+        {
+            double lat = item.GpsLatitude.Value;
+            double lon = item.GpsLongitude.Value;
+            var sb = new StringBuilder();
+            sb.Append(string.Create(CultureInfo.InvariantCulture, $"{Math.Abs(lat):F6}°{(lat >= 0 ? "N" : "S")}, {Math.Abs(lon):F6}°{(lon >= 0 ? "E" : "W")}"));
+            if (item.GpsAltitudeMeters.HasValue && double.IsFinite(item.GpsAltitudeMeters.Value))
+                sb.Append(string.Create(CultureInfo.InvariantCulture, $" ｜ 海拔 {(item.GpsAltitudeMeters.Value >= 0 ? "+" : "")}{item.GpsAltitudeMeters.Value:F1}m"));
+            if (item.GpsImgDirectionDegrees.HasValue && double.IsFinite(item.GpsImgDirectionDegrees.Value))
+                sb.Append(string.Create(CultureInfo.InvariantCulture, $" ｜ 方位 {((item.GpsImgDirectionDegrees.Value % 360.0) + 360.0) % 360.0:F0}°"));
+            return sb.ToString();
+        }
+        return string.Empty;
+    }
+
+    private static string? BuildLocationLine(MediaItem item, MediaRichMetadata? rich)
+    {
+        string addr = ResolveAddressLabel(item, rich);
+        string gps = BuildGpsDisplay(item, rich);
+        if (string.IsNullOrWhiteSpace(addr) && string.IsNullOrWhiteSpace(gps))
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(addr) && !string.IsNullOrWhiteSpace(gps))
+            return $"地點：{addr} ｜ GPS：{gps}";
+        if (!string.IsNullOrWhiteSpace(addr))
+            return $"地點：{addr}";
+        return $"GPS：{gps}";
+    }
+
+    private static string? BuildCameraAndExposureLine(MediaItem item, MediaRichMetadata? rich)
+    {
+        string cam = ResolveCameraLabel(item, rich);
+        string lens = !string.IsNullOrWhiteSpace(rich?.BuildLensDisplayLabel())
+            ? rich!.BuildLensDisplayLabel()
+            : (item.LensModel ?? string.Empty).Trim();
+        string exp = !string.IsNullOrWhiteSpace(rich?.BuildCompactExposureSummary())
+            ? rich!.BuildCompactExposureSummary()
+            : (item.ExposureSummary ?? string.Empty).Trim();
+
+        var segs = new List<string>(3);
+        if (!string.IsNullOrWhiteSpace(cam)) segs.Add($"器材：{cam}");
+        if (!string.IsNullOrWhiteSpace(lens)) segs.Add($"鏡頭：{lens}");
+        if (!string.IsNullOrWhiteSpace(exp)) segs.Add($"參數：{exp}");
+        return segs.Count > 0 ? string.Join(" ｜ ", segs) : null;
+    }
+
+    private static List<string> BuildWrappedExtraExifLines(MediaItem item, MediaRichMetadata? rich)
+    {
+        var lines = new List<string>();
+        if (rich == null)
+            return lines;
+
+        var tokens = new List<string>(rich.ExtraTags.Count + 2);
+        if (!string.IsNullOrWhiteSpace(rich.DateTimeDigitized) &&
+            !rich.DateTimeDigitized.Contains(item.CaptureTime.ToString("yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture), StringComparison.Ordinal))
+        {
+            tokens.Add($"DateTimeDigitized={rich.DateTimeDigitized}");
+        }
+        if (rich.GpsTimestampUtc.HasValue)
+        {
+            tokens.Add($"GPS_UTC={rich.GpsTimestampUtc.Value:yyyy-MM-dd HH:mm:ss}Z");
+        }
+        foreach (var kv in rich.ExtraTags)
+        {
+            tokens.Add($"{kv.Key}={kv.Value}");
+        }
+
+        if (tokens.Count == 0)
+            return lines;
+
+        const int SoftWrapChars = 190;
+        var curLine = new StringBuilder("EXIF：");
+        bool isFirstTokenOnLine = true;
+
+        foreach (string tok in tokens)
+        {
+            int addLen = tok.Length + (isFirstTokenOnLine ? 0 : 3);
+            if (!isFirstTokenOnLine && curLine.Length + addLen > SoftWrapChars)
+            {
+                lines.Add(curLine.ToString());
+                curLine.Clear();
+                curLine.Append("EXIF：");
+                isFirstTokenOnLine = true;
+            }
+
+            if (!isFirstTokenOnLine)
+                curLine.Append(" ｜ ");
+            curLine.Append(tok);
+            isFirstTokenOnLine = false;
+        }
+
+        if (!isFirstTokenOnLine)
+        {
+            lines.Add(curLine.ToString());
+        }
+
+        return lines;
     }
 
     private static string FormatMediaKindZh(MediaKind kind) => kind switch
@@ -2078,31 +2544,6 @@ public sealed class PartSplitterAndChapterService
         MediaKind.Audio => "錄音",
         _ => "照片"
     };
-
-    private static string BuildCompactMediaSpec(MediaItem item)
-    {
-        if (item.Kind == MediaKind.Audio)
-        {
-            var parts = new List<string>(3);
-            if (!string.IsNullOrWhiteSpace(item.AudioCodec)) parts.Add(item.AudioCodec.ToUpperInvariant());
-            if (item.AudioSampleRate > 0) parts.Add($"{item.AudioSampleRate / 1000.0:0.#}kHz");
-            if (item.EncodedDurationSeconds > 0.05) parts.Add(FormatShortDuration(item.EncodedDurationSeconds));
-            return string.Join(", ", parts);
-        }
-
-        if (item.Kind == MediaKind.Video)
-        {
-            var parts = new List<string>(3);
-            if (item.SourceWidth > 0 && item.SourceHeight > 0) parts.Add($"{item.SourceWidth}×{item.SourceHeight}");
-            if (!string.IsNullOrWhiteSpace(item.SourceVideoCodec)) parts.Add(item.SourceVideoCodec);
-            if (item.EncodedDurationSeconds > 0.05) parts.Add(FormatShortDuration(item.EncodedDurationSeconds));
-            return string.Join(", ", parts);
-        }
-
-        return (item.SourceWidth > 0 && item.SourceHeight > 0)
-            ? $"{item.SourceWidth}×{item.SourceHeight}"
-            : string.Empty;
-    }
 
     private static string FormatShortDuration(double seconds)
     {
