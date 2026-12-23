@@ -795,7 +795,7 @@ try
         "-hide_banner",
         "-f", "rawvideo", "-pix_fmt", targetPixFmt, "-s", "7680x4320", "-framerate", "60", "-i", psnrRefYuv,
         "-t", "0.05", "-i", psnrEncodedPath,
-        "-lavfi", "[0:v]format=yuv420p10le[ref];[1:v]select=eq(n\\,0),format=yuv420p10le[enc];[enc][ref]psnr",
+        "-lavfi", "[0:v]setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p10le[ref];[1:v]select=eq(n\\,0),format=yuv420p10le[enc];[enc][ref]psnr",
         "-frames:v", "1", "-f", "null", "-"
     ]);
     Assert(psnrRes.ExitCode == 0, $"8K PSNR 量測失敗: {psnrRes.StandardError}");
@@ -3141,7 +3141,7 @@ static async Task RunStage21SpeedEnginesAndPrioritySrtTestAsync(string workRoot,
             "-hide_banner",
             "-f", "rawvideo", "-pix_fmt", "p010le", "-s", "7680x4320", "-framerate", "60", "-i", ref8kYuv,
             "-t", "0.05", "-i", out8kMp4,
-            "-lavfi", "[0:v]format=yuv420p10le[ref];[1:v]select=eq(n\\,0),format=yuv420p10le[enc];[enc][ref]psnr",
+            "-lavfi", "[0:v]setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p10le[ref];[1:v]select=eq(n\\,0),format=yuv420p10le[enc];[enc][ref]psnr",
             "-frames:v", "1", "-f", "null", "-"
         ]);
         var m8k = System.Text.RegularExpressions.Regex.Match(psnr8kRes.StandardError, @"average:(?<avg>[\d\.]+|inf)");
@@ -3294,6 +3294,54 @@ static async Task RunStage21SpeedEnginesAndPrioritySrtTestAsync(string workRoot,
     Assert(foundBt601TagInSrt, "21E FFprobe 掃描快取命中後 SRT 必須完整保留影片 comment=BT601_Cache_Tag_Check 標籤！");
 
     Console.WriteLine($"  -> 21B/21D-2/21E 端到端全速管線 100% 通過（11 筆混合素材 4K60 10-bit 耗時 {swE2e21.Elapsed.TotalSeconds:F1}s｜純 C# 零子程序封裝 {q21.TotalPureCSharpMuxCount} 次｜FFprobe 快取命中 {MediaRichMetadataService.FfprobeCacheHitCount} 次｜背景 GPS 預熱 {preGeoHits} 次｜重疊合併 {job21.Parts.Count} Parts 全部雙解碼 0 錯誤）！");
+
+    // -------------------------------------------------------------------------
+    // 21F：FFmpeg 8.0 嚴格色彩協商防退化驗證（杜絕 csp:unknown 靜默觸發 auto_scale_0 / swscaler 8K RGB 轉換與破壞 GPU Zero-Copy！）
+    // -------------------------------------------------------------------------
+    if (enc8k.Vendor == GpuVendor.Intel && enc8k.SupportsZeroCopyFilter)
+    {
+        string untaggedVid = Path.Combine(s21Root, "untagged_csp_unknown_1080p.mp4");
+        var rUntag = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-t", "0.5", "-i", "testsrc2=s=1920x1080:r=30",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", untaggedVid
+        ]);
+        Assert(rUntag.ExitCode == 0, $"21F 產生無色彩標籤測試影片失敗: {rUntag.StandardError}");
+
+        // 1. 驗證 Intel vpp_qsv + setparams 維持 100% Video Memory Zero-Copy 且絕不插入 auto_scale_0
+        var vppCheck = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-y", "-hide_banner", "-loglevel", "verbose",
+            "-hwaccel", "qsv", "-hwaccel_output_format", "qsv",
+            "-i", PortableEnvironment.ToFfmpegFileUrl(untaggedVid),
+            "-vf", "vpp_qsv=w=3840:h=2160:framerate=60:format=p010le:scale_mode=hq,setsar=1,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            "-c:v", "hevc_qsv", "-low_power", "1", "-preset", "medium", "-b:v", "80M", "-g", "60", "-bf", "0", "-refs", "1",
+            "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-an", "-f", "null", "-"
+        ]);
+        Assert(vppCheck.ExitCode == 0, $"21F vpp_qsv Zero-Copy 檢查失敗: {vppCheck.StandardError}");
+        Assert(vppCheck.StandardError.Contains("VPP: output is video memory surface", StringComparison.OrdinalIgnoreCase) &&
+               vppCheck.StandardError.Contains("Encoder: input is video memory surface", StringComparison.OrdinalIgnoreCase) &&
+               !vppCheck.StandardError.Contains("auto_scale_0", StringComparison.OrdinalIgnoreCase) &&
+               !vppCheck.StandardError.Contains("using intermediate RGB", StringComparison.OrdinalIgnoreCase),
+            $"21F 偵測到 FFmpeg 8.0 偽零複製退化（插入 auto_scale_0 或回退系統記憶體）！\n{vppCheck.StandardError}");
+
+        // 2. 驗證 rawvideo 8K 照片搭配 setparams 絕不插入 auto_scale_0 / swscaler 8K RGB 轉換
+        var rawCheck = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-y", "-hide_banner", "-loglevel", "verbose",
+            "-f", "lavfi", "-t", "0.1", "-i", "color=c=black:s=3840x2160:r=60,format=p010le",
+            "-vf", "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,setsar=1",
+            "-frames:v", "6",
+            "-c:v", "hevc_qsv", "-low_power", "1", "-preset", "medium", "-b:v", "80M", "-g", "6", "-bf", "0", "-refs", "1",
+            "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-an", "-f", "null", "-"
+        ]);
+        Assert(rawCheck.ExitCode == 0 &&
+               !rawCheck.StandardError.Contains("auto_scale_0", StringComparison.OrdinalIgnoreCase) &&
+               !rawCheck.StandardError.Contains("using intermediate RGB", StringComparison.OrdinalIgnoreCase),
+            $"21F 照片 rawvideo 濾鏡圖仍觸發 auto_scale_0 / swscaler RGB 退化！\n{rawCheck.StandardError}");
+
+        Console.WriteLine("  -> 21F FFmpeg 8.0 色彩協商防退化驗證通過：vpp_qsv 全程 Video Memory Zero-Copy，照片與影片皆 0 次 auto_scale_0 / swscaler RGB 轉換！");
+    }
 
     if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
     if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);

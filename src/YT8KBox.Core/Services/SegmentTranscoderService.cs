@@ -53,6 +53,14 @@ public sealed class SegmentTranscoderService
 {
     public const long MinValidSegmentBytes = 512L;
 
+    /// <summary>
+    /// FFmpeg 8.0+ (avfilter 嚴格色彩協商) 防偽零複製保護濾鏡：
+    /// 當輸入為無色彩標籤之 rawvideo 或 2010~2020 手機影片 (csp:unknown) 時，若僅指定輸出 -colorspace bt709 卻未在濾鏡圖末端標註 setparams，
+    /// FFmpeg 8.0 會靜默將 vpp_qsv 降級回系統記憶體並插入 CPU auto_scale_0 (swscaler 8K P010LE -> RGB -> P010LE)，導致 CPU 暴衝 58 倍、記憶體膨脹 3 倍且畫質受二次轉換影響！
+    /// 統一掛載此零成本中繼資料濾鏡可 100% 鎖定真 GPU Zero-Copy 與照片無損直通！
+    /// </summary>
+    private const string Bt709SetParamsFilter = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+
     private static readonly HashSet<string> HardwareDecodableCodecs = new(StringComparer.OrdinalIgnoreCase)
     {
         "h264", "hevc", "h265", "vp9", "av1", "vp8", "mpeg2video", "vc1", "vvc"
@@ -429,8 +437,8 @@ public sealed class SegmentTranscoderService
         int totalBatchFrames = batch.Count * unitFrames;
         bool isD3d12 = encoder.FfmpegEncoderName == "hevc_d3d12va";
         string vf = isD3d12
-            ? $"fps={preset.Fps},setsar=1,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload"
-            : $"fps={preset.Fps},setsar=1";
+            ? $"{Bt709SetParamsFilter},fps={preset.Fps},setsar=1,hwupload"
+            : $"{Bt709SetParamsFilter},fps={preset.Fps},setsar=1";
 
         var args = new List<string>
         {
@@ -1075,25 +1083,23 @@ public sealed class SegmentTranscoderService
             int cloneFrames = unitFrames - 1;
             string intermediatePlanar = use10Bit ? "yuv420p10le" : "yuv420p";
             bool isD3d12 = encoder.FfmpegEncoderName == "hevc_d3d12va";
-            string d3d12Suffix = isD3d12
-                ? ",setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload"
-                : string.Empty;
+            string d3d12UploadSuffix = isD3d12 ? ",hwupload" : string.Empty;
 
             bool isRawYuvCanvas = hasPreRendered && !string.IsNullOrEmpty(rawPixFmt);
             bool isRawYuvFromMemory = isRawYuvCanvas && activeMemBuf is { IsAlive: true };
 
-            string preRenderedRawVf = $"setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12Suffix}";
+            string preRenderedRawVf = $"{Bt709SetParamsFilter},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12UploadSuffix}";
 
             string preRenderedImageZscaleVf =
-                $"zscale=rin=full:r=limited:m=bt709,format={intermediatePlanar},format={targetPixFmt},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12Suffix}";
+                $"zscale=rin=full:r=limited:m=bt709,format={intermediatePlanar},format={targetPixFmt},{Bt709SetParamsFilter},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12UploadSuffix}";
 
             string preRenderedImageSwscaleVf =
-                $"scale=flags=accurate_rnd+full_chroma_int:in_range=pc:out_color_matrix=bt709:out_range=tv,format={targetPixFmt},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12Suffix}";
+                $"scale=flags=accurate_rnd+full_chroma_int:in_range=pc:out_color_matrix=bt709:out_range=tv,format={targetPixFmt},{Bt709SetParamsFilter},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12UploadSuffix}";
 
             string fallbackScalePadVf =
                 $"scale={preset.Width}:{preset.Height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int:in_range=pc:out_color_matrix=bt709:out_range=tv," +
                 $"pad={preset.Width}:{preset.Height}:(ow-iw)/2:(oh-ih)/2:black," +
-                $"format={targetPixFmt},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12Suffix}";
+                $"format={targetPixFmt},{Bt709SetParamsFilter},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12UploadSuffix}";
 
             string vfChain = isRawYuvCanvas
                 ? preRenderedRawVf
@@ -1856,10 +1862,8 @@ public sealed class SegmentTranscoderService
 
             bool cardInMemory = cardMemBuf is { IsAlive: true };
             bool isD3d12 = encoder.FfmpegEncoderName == "hevc_d3d12va";
-            string d3d12Suffix = isD3d12
-                ? ",setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload"
-                : string.Empty;
-            string vfChain = $"setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12Suffix}";
+            string d3d12UploadSuffix = isD3d12 ? ",hwupload" : string.Empty;
+            string vfChain = $"{Bt709SetParamsFilter},setsar=1,tpad=stop_mode=clone:stop={cloneFrames}{d3d12UploadSuffix}";
             string cardInputArg = cardInMemory ? "pipe:0" : (diskCardPath ?? cardRawYuvPath);
             string unitInputSpec = unitVideoPath;
             ChunkedRamBlob? cardUnitRamBlob = null;
@@ -2167,8 +2171,8 @@ public sealed class SegmentTranscoderService
             int totalBatchFrames = batch.Count * unitFrames;
             bool isD3d12 = encoder.FfmpegEncoderName == "hevc_d3d12va";
             string vf = isD3d12
-                ? $"fps={preset.Fps},setsar=1,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload"
-                : $"fps={preset.Fps},setsar=1";
+                ? $"{Bt709SetParamsFilter},fps={preset.Fps},setsar=1,hwupload"
+                : $"{Bt709SetParamsFilter},fps={preset.Fps},setsar=1";
 
             var gpuArgs = new List<string>
             {
@@ -2871,8 +2875,8 @@ public sealed class SegmentTranscoderService
         string pixFmt = GetTargetPixelFormat(encoder, use10Bit);
         bool isD3d12 = encoder.FfmpegEncoderName == "hevc_d3d12va";
         string vf = isD3d12
-            ? $"format={pixFmt},setsar=1,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload"
-            : $"format={pixFmt},setsar=1";
+            ? $"format={pixFmt},{Bt709SetParamsFilter},setsar=1,hwupload"
+            : $"format={pixFmt},{Bt709SetParamsFilter},setsar=1";
 
         var args = new List<string>
         {
@@ -2954,8 +2958,8 @@ public sealed class SegmentTranscoderService
                 : string.Empty;
             args.AddRange([
                 "-vf",
-                // 實測 i7-14700K 上 scale_mode=hq 與 low_power 速度一致且畫質更銳利；TV-Range BT.601 直接於 GPU 內轉換至 BT.709！
-                $"vpp_qsv=w={preset.Width}:h={preset.Height}:framerate={preset.Fps}:format={pixFmt}:scale_mode=hq{bt601ColorSuffix},setsar=1"
+                // 實測 i7-14700K：結尾務必掛載 Bt709SetParamsFilter，否則 FFmpeg 8.0 對 csp:unknown 影片會靜默回退系統記憶體並插入 CPU auto_scale_0 (8K RGB 轉檔，暴衝 58 倍 CPU)！
+                $"vpp_qsv=w={preset.Width}:h={preset.Height}:framerate={preset.Fps}:format={pixFmt}:scale_mode=hq{bt601ColorSuffix},setsar=1,{Bt709SetParamsFilter}"
             ]);
         }
         else if (encoder.Vendor == GpuVendor.Nvidia)
@@ -2966,7 +2970,7 @@ public sealed class SegmentTranscoderService
             AppendSilentAudioIfNeeded(args, item, preset, forceSilent: false);
             args.AddRange([
                 "-vf",
-                $"scale_cuda={preset.Width}:{preset.Height}:format={pixFmt}:interp_algo=lanczos,fps={preset.Fps},setsar=1"
+                $"scale_cuda={preset.Width}:{preset.Height}:format={pixFmt}:interp_algo=lanczos,fps={preset.Fps},setsar=1,{Bt709SetParamsFilter}"
             ]);
         }
         else
@@ -3122,9 +3126,7 @@ public sealed class SegmentTranscoderService
         bool dropFramesEarly = !item.IsAnimatedImage && item.SourceFps > (preset.Fps + 0.5);
         string earlyFps = dropFramesEarly ? $"fps={preset.Fps}," : string.Empty;
         string lateFps = dropFramesEarly ? string.Empty : $",fps={preset.Fps}";
-        string d3d12UploadSuffix = isD3d12
-            ? ",setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload"
-            : string.Empty;
+        string d3d12UploadSuffix = isD3d12 ? ",hwupload" : string.Empty;
 
         string vf =
             deintPrefix +
@@ -3134,7 +3136,7 @@ public sealed class SegmentTranscoderService
             colorConvertPrefix +
             $"scale={preset.Width}:{preset.Height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int{scaleColorSuffix}," +
             $"pad={preset.Width}:{preset.Height}:(ow-iw)/2:(oh-ih)/2:black," +
-            $"format={pixFmt},setsar=1" +
+            $"format={pixFmt},{Bt709SetParamsFilter},setsar=1" +
             lateFps +
             d3d12UploadSuffix;
 

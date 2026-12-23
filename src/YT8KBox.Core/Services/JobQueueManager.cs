@@ -1763,6 +1763,12 @@ public sealed class JobQueueManager
             activePipelineCts = pipelineCts;
             CancellationToken pipelineToken = pipelineCts.Token;
 
+            // Intel UHD 770 具備 2 組實體 VDENC 媒體引擎：照片與錄音批次維持全速 3 路並行重疊空窗，
+            // 大型 8K 影片則透過雙引擎閘門對齊實體 2 路 VDENC，避免 3 支 4K→8K 長片互搶顯存與頻寬造成掉速！
+            using SemaphoreSlim? heavy8kVideoGate = (encodeWorkers >= 3 && preset.Is8K && encoder.Vendor == GpuVendor.Intel)
+                ? new SemaphoreSlim(2, 2)
+                : null;
+
             var channel = Channel.CreateBounded<PreparedMediaWorkItem>(new BoundedChannelOptions(channelCapacity)
             {
                 FullMode = BoundedChannelFullMode.Wait,
@@ -1773,6 +1779,7 @@ public sealed class JobQueueManager
             async Task ProcessSinglePreparedWorkItemAsync(PreparedMediaWorkItem work)
             {
                 MediaItem item = work.Item;
+                bool acquiredVideoGate = false;
                 try
                 {
                     pipelineToken.ThrowIfCancellationRequested();
@@ -1784,10 +1791,26 @@ public sealed class JobQueueManager
 
                     await ManageRamPressureBeforeNextEncodeAsync(pipelineToken).ConfigureAwait(false);
 
+                    if (heavy8kVideoGate != null && item.Kind == MediaKind.Video && !item.IsAnimatedImage)
+                    {
+                        await heavy8kVideoGate.WaitAsync(pipelineToken).ConfigureAwait(false);
+                        acquiredVideoGate = true;
+                    }
+
                     lock (_stateLock)
                     {
                         item.Status = SegmentStatus.Processing;
                         item.ErrorMessage = null;
+                    }
+
+                    // 開始轉碼長影片時立即刷新進度列顯示目前正在處理的影片檔名與時長，避免畫面看起來停留在上一張照片！
+                    if (item.Kind == MediaKind.Video && !item.IsAnimatedImage)
+                    {
+                        string durTag = item.SourceDurationSeconds >= 1.0
+                            ? $" ({FormatEta(TimeSpan.FromSeconds(item.SourceDurationSeconds))})"
+                            : string.Empty;
+                        UpdateJobProgressTextUnderLock(job, encoder, preset, sw, Volatile.Read(ref newlyProcessed), pendingItems.Count, $"🎬 轉碼影片：{item.FileName}{durTag}");
+                        NotifyStateChanged();
                     }
 
                     TranscodeOutcome outcome = await _transcoder.TranscodeItemAsync(
@@ -1872,6 +1895,8 @@ public sealed class JobQueueManager
                 }
                 finally
                 {
+                    if (acquiredVideoGate)
+                        heavy8kVideoGate!.Release();
                     work.ReleasePreRenderedResources();
                 }
 
@@ -2770,6 +2795,9 @@ public sealed class JobQueueManager
 
             using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             CancellationToken pToken = pipelineCts.Token;
+            using SemaphoreSlim? heavy8kRebuildVideoGate = (encodeWorkers >= 3 && preset.Is8K && encoder.Vendor == GpuVendor.Intel)
+                ? new SemaphoreSlim(2, 2)
+                : null;
             var channel = Channel.CreateBounded<PreparedMediaWorkItem>(new BoundedChannelOptions(channelCapacity)
             {
                 FullMode = BoundedChannelFullMode.Wait,
@@ -2814,11 +2842,19 @@ public sealed class JobQueueManager
             async Task ProcessRebuildSingleAsync(PreparedMediaWorkItem work)
             {
                 MediaItem item = work.Item;
+                bool acquiredGate = false;
                 try
                 {
                     pToken.ThrowIfCancellationRequested();
                     ThrowIfCriticalLowDisk(outputFolderSnapshot, rebuildSegDir);
                     await ManageRebuildRamPressureAsync(pToken).ConfigureAwait(false);
+
+                    if (heavy8kRebuildVideoGate != null && item.Kind == MediaKind.Video && !item.IsAnimatedImage)
+                    {
+                        await heavy8kRebuildVideoGate.WaitAsync(pToken).ConfigureAwait(false);
+                        acquiredGate = true;
+                        ReportRebuildProgress($"🎬 轉碼影片：{item.FileName}");
+                    }
 
                     TranscodeOutcome outcome = await _transcoder.TranscodeItemAsync(
                         item, preset, encoder, actualUse10Bit, job.PhotoDurationSeconds,
@@ -2853,6 +2889,8 @@ public sealed class JobQueueManager
                 }
                 finally
                 {
+                    if (acquiredGate)
+                        heavy8kRebuildVideoGate!.Release();
                     work.ReleasePreRenderedResources();
                 }
 
@@ -3466,8 +3504,19 @@ public sealed class JobQueueManager
                 ? FormatEta(TimeSpan.FromSeconds(remaining / itemsPerSec))
                 : "計算中";
 
+            // 若其他並行執行緒尚有大型影片正在轉碼中，於尾端附註提示，避免畫面看似停留在某張照片！
+            string activeVideoHint = string.Empty;
+            if (!lastFileName.StartsWith("🎬", StringComparison.Ordinal))
+            {
+                MediaItem? runningVid = job.Items.FirstOrDefault(i => i.Status == SegmentStatus.Processing && i.Kind == MediaKind.Video && !i.IsAnimatedImage);
+                if (runningVid != null)
+                {
+                    activeVideoHint = $" ｜ 🎬 並行影片：{runningVid.FileName}";
+                }
+            }
+
             job.StatusDetail =
-                $"[{encoder.FfmpegEncoderName} · {preset.TargetBitrateMbps}Mbps] 已處理 {job.CompletedItems}/{job.TotalItems} ({job.ProgressPercent:F1}%) ｜ 預估剩餘 {etaText} ｜ 目前：{lastFileName}";
+                $"[{encoder.FfmpegEncoderName} · {preset.TargetBitrateMbps}Mbps] 已處理 {job.CompletedItems}/{job.TotalItems} ({job.ProgressPercent:F1}%) ｜ 預估剩餘 {etaText} ｜ 目前：{lastFileName}{activeVideoHint}";
         }
     }
 
