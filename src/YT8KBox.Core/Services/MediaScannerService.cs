@@ -1538,9 +1538,12 @@ public sealed partial class MediaScannerService
                         }
                     }
 
-                    // 順手自同一份 FFprobe JSON 擷取 ISO 6709 GPS、裝置型號與碼率（零額外行程啟動）
+                    // 順手自同一份 FFprobe JSON 擷取 ISO 6709 GPS、裝置型號、碼率並快取完整標籤（零額外行程啟動）
+                    DateTime? cachedMtime = !item.IsInsideContainer && fileInfo.LastWriteTime.Year >= 1980 && fileInfo.LastWriteTime.Year <= DateTime.Now.Year + 2
+                        ? fileInfo.LastWriteTime
+                        : null;
                     MediaRichMetadataService.PopulateLightFieldsFromFfprobeRoot(
-                        item, root, appleCreationDate?.Offset ?? creationExplicitOffset);
+                        item, root, appleCreationDate?.Offset ?? creationExplicitOffset, cachedMtime);
                 }
                 catch
                 {

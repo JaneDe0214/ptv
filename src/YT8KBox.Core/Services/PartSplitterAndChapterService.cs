@@ -2110,11 +2110,14 @@ public sealed class PartSplitterAndChapterService
     }
 
     /// <summary>
-    /// 產生與影片同名之完整典藏版 SubRip (.srt) 字幕備註檔（UTF-8 無 BOM）：
-    /// 1. 完整保留每張照片／影片／錄音之編號、精確拍攝時間（含次秒／時區／時間來源）、詳細媒體規格與檔案大小、完整相對路徑與檔案時間。
-    /// 2. 具備 GPS 座標時自動呈現「台灣標準郵政地址格式」＋精確經緯度／海拔／方位角／移動速度。
-    /// 3. 完整收錄相機廠牌、機型、鏡頭、光圈／快門／ISO／焦距／曝光補償／白平衡／閃光燈／測光，以及檔案內其餘所有可讀 EXIF / IPTC / XMP / QuickTime / FFprobe 標籤（零遺漏！）。
-    /// 4. 100% 相容 VLC / PotPlayer / MPC-HC / MPV / Kodi / Infuse 與 YouTube Data API v3 captions.insert（無空行、無未跳脫尖括號或時間箭頭）。
+    /// 產生與影片同名之「重點資訊優先＋完整典藏版」SubRip (.srt) 字幕備註檔（UTF-8 無 BOM）：
+    /// 採「由最常用到最詳盡」資訊階層排序，確保播放器／YouTube 字幕前 3 列即可一眼看清核心資訊，同時零遺漏保留全部典藏細節：
+    /// - 第 1 列（最優先）：編號 ＋ 精確拍攝時間（含次秒／時區） ＋ 拍攝設備（廠牌／機型） ＋ 核心曝光參數（光圈／快門／ISO／焦距）或影音類型與時長。
+    /// - 第 2 列（地理優先）：台灣標準郵政地址格式 ＋ 精確 GPS 座標／海拔／方位角／速度（具備地理資訊時出現）。
+    /// - 第 3 列（檔案識別）：檔名（優先放最前面）＋ 完整相對路徑（與檔名不同時才附註）。
+    /// - 第 4 列（詳細規格）：類型／解析度／編碼／檔案大小／副檔名／鏡頭型號／次要曝光參數（補償／白平衡／閃光燈／測光）／時間來源／檔案修改時間。
+    /// - 第 5 列起（完整典藏）：檔案內其餘所有可讀 EXIF / IPTC / XMP / QuickTime / FFprobe 完整標籤（零遺漏並優雅換行）。
+    /// - 100% 相容 VLC / PotPlayer / MPC-HC / MPV / Kodi / Infuse 與 YouTube Data API v3 captions.insert（無空行、無未跳脫尖括號或時間箭頭）。
     /// </summary>
     public string GenerateSrtSubtitle(
         IReadOnlyList<MediaItem> partItems,
@@ -2136,7 +2139,7 @@ public sealed class PartSplitterAndChapterService
 
             var cueLines = new List<string>(8);
 
-            // 第 1 列：編號 + 精確拍攝時間(次秒/時區/來源) + 類型 + 完整媒體規格 + 原始檔案大小 + 副檔名
+            // 第 1 列（最優先）：[序號/總數] 拍攝時間(含時區) ｜ 設備資訊 ｜ 核心曝光參數（或影音類型與時長）
             string captureTimeText = item.CaptureTime.Millisecond > 0
                 ? item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)
                 : item.CaptureTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
@@ -2144,54 +2147,74 @@ public sealed class PartSplitterAndChapterService
             string utcOff = !string.IsNullOrWhiteSpace(rich?.CaptureUtcOffset)
                 ? rich.CaptureUtcOffset!
                 : (item.CaptureUtcOffset ?? string.Empty);
-            string timeSrc = !string.IsNullOrWhiteSpace(item.TimeSource) ? item.TimeSource : string.Empty;
-            string timeMeta = (string.IsNullOrEmpty(utcOff), string.IsNullOrEmpty(timeSrc)) switch
-            {
-                (false, false) => $" ({utcOff}｜{timeSrc})",
-                (false, true) => $" ({utcOff})",
-                (true, false) => $" ({timeSrc})",
-                _ => string.Empty
-            };
+            string timeHeader = string.IsNullOrEmpty(utcOff)
+                ? $"[{e.SequenceNumber}/{total}] {captureTimeText}"
+                : $"[{e.SequenceNumber}/{total}] {captureTimeText} ({utcOff})";
 
-            string kindLabel = FormatMediaKindZh(item.Kind);
-            string detailedSpec = BuildDetailedMediaSpec(item, rich);
-            string sizePart = item.SourceFileSizeBytes > 0 ? FormatHumanBytes(item.SourceFileSizeBytes) : string.Empty;
-            string extPart = Path.GetExtension(item.IsInsideContainer ? item.ContainerInternalPath : item.FileName).ToUpperInvariant();
+            string camLabel = ResolveCameraLabel(item, rich);
+            string headlineExposure = rich != null
+                ? rich.BuildHeadlineExposureSummary()
+                : (item.ExposureSummary ?? string.Empty).Trim();
 
-            var line1Parts = new List<string>(5)
+            var line1Parts = new List<string>(4) { timeHeader };
+            if (!string.IsNullOrWhiteSpace(camLabel))
+                line1Parts.Add(camLabel);
+
+            if (!string.IsNullOrWhiteSpace(headlineExposure))
             {
-                $"[{e.SequenceNumber}/{total}] {captureTimeText}{timeMeta}",
-                kindLabel
-            };
-            if (!string.IsNullOrEmpty(detailedSpec)) line1Parts.Add(detailedSpec);
-            if (!string.IsNullOrEmpty(sizePart)) line1Parts.Add(sizePart);
-            if (!string.IsNullOrEmpty(extPart)) line1Parts.Add(extPart);
+                line1Parts.Add(headlineExposure);
+            }
+            else if (item.Kind != MediaKind.Photo)
+            {
+                string kindWithDur = item.EncodedDurationSeconds > 0.05
+                    ? $"{FormatMediaKindZh(item.Kind)} {FormatShortDuration(item.EncodedDurationSeconds)}"
+                    : FormatMediaKindZh(item.Kind);
+                line1Parts.Add(kindWithDur);
+            }
             cueLines.Add(SanitizeSrtLine(string.Join(" ｜ ", line1Parts)));
 
-            // 第 2 列：完整相對路徑（含光碟映像內部路徑）＋ 檔案系統修改時間（若與拍攝時間差異超過 1 天則附註保留）
-            string rawPath = !string.IsNullOrWhiteSpace(item.RelativePath) ? item.RelativePath : item.FileName;
-            string pathLine = $"檔案：{rawPath.Replace('\\', '/')}";
-            if (rich?.FileModifiedTime is DateTime fm && Math.Abs((fm - item.CaptureTime).TotalHours) >= 24.0)
-            {
-                pathLine += $" ｜ 檔案時間：{fm:yyyy-MM-dd HH:mm:ss}";
-            }
-            cueLines.Add(SanitizeSrtLine(pathLine));
-
-            // 第 3 列：地點（台灣格式標準地址 ＋ 精確 GPS 座標／海拔／方位角／速度）
+            // 第 2 列（地理優先）：台灣格式標準地址 ＋ 精確 GPS 座標／海拔／方位角／速度
             string? locationLine = BuildLocationLine(item, rich);
             if (!string.IsNullOrWhiteSpace(locationLine))
             {
                 cueLines.Add(SanitizeSrtLine(locationLine));
             }
 
-            // 第 4 列：拍攝器材（廠牌／機型／鏡頭）與主要拍攝參數（光圈／快門／ISO／焦距／補償／白平衡／閃光燈／測光）
-            string? cameraLine = BuildCameraAndExposureLine(item, rich);
-            if (!string.IsNullOrWhiteSpace(cameraLine))
-            {
-                cueLines.Add(SanitizeSrtLine(cameraLine));
-            }
+            // 第 3 列（檔名優先）：原始檔名放最前面，若位於子資料夾或光碟映像內才附註完整路徑
+            string displayFileName = !string.IsNullOrWhiteSpace(item.FileName)
+                ? item.FileName
+                : Path.GetFileName(item.FullPath);
+            string normRelPath = (!string.IsNullOrWhiteSpace(item.RelativePath) ? item.RelativePath : displayFileName).Replace('\\', '/');
+            string fileLine = string.Equals(normRelPath, displayFileName, StringComparison.OrdinalIgnoreCase)
+                ? $"檔名：{displayFileName}"
+                : $"檔名：{displayFileName} ｜ 路徑：{normRelPath}";
+            cueLines.Add(SanitizeSrtLine(fileLine));
 
-            // 第 5 列起：檔案內其餘所有可讀 EXIF / IPTC / XMP / QuickTime / FFprobe 完整標籤（零遺漏並依適當寬度優雅換行）
+            // 第 4 列（次要規格詳情）：類型／規格／檔案大小／副檔名／鏡頭／次要曝光參數／時間來源／檔案系統時間
+            string kindLabel = FormatMediaKindZh(item.Kind);
+            string detailedSpec = BuildDetailedMediaSpec(item, rich);
+            string sizePart = item.SourceFileSizeBytes > 0 ? FormatHumanBytes(item.SourceFileSizeBytes) : string.Empty;
+            string extPart = Path.GetExtension(item.IsInsideContainer ? item.ContainerInternalPath : item.FileName).ToUpperInvariant();
+            string lensLabel = !string.IsNullOrWhiteSpace(rich?.BuildLensDisplayLabel())
+                ? rich!.BuildLensDisplayLabel()
+                : (item.LensModel ?? string.Empty).Trim();
+            string secondaryExposure = rich != null ? rich.BuildSecondaryExposureSummary() : string.Empty;
+            string timeSrc = !string.IsNullOrWhiteSpace(item.TimeSource) ? item.TimeSource : string.Empty;
+
+            var specParts = new List<string>(9) { $"規格：{kindLabel}" };
+            if (!string.IsNullOrEmpty(detailedSpec)) specParts.Add(detailedSpec);
+            if (!string.IsNullOrEmpty(sizePart)) specParts.Add(sizePart);
+            if (!string.IsNullOrEmpty(extPart)) specParts.Add(extPart);
+            if (!string.IsNullOrWhiteSpace(lensLabel)) specParts.Add($"鏡頭：{lensLabel}");
+            if (!string.IsNullOrWhiteSpace(secondaryExposure)) specParts.Add(secondaryExposure);
+            if (!string.IsNullOrEmpty(timeSrc)) specParts.Add($"來源：{timeSrc}");
+            if (rich?.FileModifiedTime is DateTime fm && Math.Abs((fm - item.CaptureTime).TotalHours) >= 24.0)
+            {
+                specParts.Add($"檔案時間：{fm:yyyy-MM-dd HH:mm:ss}");
+            }
+            cueLines.Add(SanitizeSrtLine(string.Join(" ｜ ", specParts)));
+
+            // 第 5 列起（完整典藏尾段）：檔案內其餘所有可讀 EXIF / IPTC / XMP / QuickTime / FFprobe 完整標籤（零遺漏）
             foreach (string extraLine in BuildWrappedExtraExifLines(item, rich))
             {
                 string safeExtra = SanitizeSrtLine(extraLine);
@@ -2466,23 +2489,6 @@ public sealed class PartSplitterAndChapterService
         if (!string.IsNullOrWhiteSpace(addr))
             return $"地點：{addr}";
         return $"GPS：{gps}";
-    }
-
-    private static string? BuildCameraAndExposureLine(MediaItem item, MediaRichMetadata? rich)
-    {
-        string cam = ResolveCameraLabel(item, rich);
-        string lens = !string.IsNullOrWhiteSpace(rich?.BuildLensDisplayLabel())
-            ? rich!.BuildLensDisplayLabel()
-            : (item.LensModel ?? string.Empty).Trim();
-        string exp = !string.IsNullOrWhiteSpace(rich?.BuildCompactExposureSummary())
-            ? rich!.BuildCompactExposureSummary()
-            : (item.ExposureSummary ?? string.Empty).Trim();
-
-        var segs = new List<string>(3);
-        if (!string.IsNullOrWhiteSpace(cam)) segs.Add($"器材：{cam}");
-        if (!string.IsNullOrWhiteSpace(lens)) segs.Add($"鏡頭：{lens}");
-        if (!string.IsNullOrWhiteSpace(exp)) segs.Add($"參數：{exp}");
-        return segs.Count > 0 ? string.Join(" ｜ ", segs) : null;
     }
 
     private static List<string> BuildWrappedExtraExifLines(MediaItem item, MediaRichMetadata? rich)

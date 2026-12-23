@@ -108,6 +108,73 @@ internal sealed unsafe class NativeVirtualMemoryBlock : MemoryManager<byte>
 }
 
 /// <summary>
+/// 順序寫入原生 VirtualAlloc 分塊之零配置二進位寫入器（供純 C# fMP4 封裝直接寫入原生記憶體，完全繞過 Managed LOH）
+/// </summary>
+public sealed class NativeRamBlobWriter
+{
+    private readonly NativeVirtualMemoryBlock[] _blocks;
+    private readonly int _blockSize;
+    private readonly long _totalLength;
+    private long _position;
+
+    public long Position => _position;
+
+    internal NativeRamBlobWriter(NativeVirtualMemoryBlock[] blocks, int blockSize, long totalLength)
+    {
+        _blocks = blocks;
+        _blockSize = blockSize;
+        _totalLength = totalLength;
+    }
+
+    public void Write(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty)
+            return;
+        if (_position + data.Length > _totalLength)
+            throw new InvalidOperationException("NativeRamBlobWriter 寫入超出預先配置總長度。");
+
+        int offset = 0;
+        while (offset < data.Length)
+        {
+            int blockIdx = (int)(_position / _blockSize);
+            int blockOff = (int)(_position % _blockSize);
+            NativeVirtualMemoryBlock blk = _blocks[blockIdx];
+            int chunk = Math.Min(blk.Capacity - blockOff, data.Length - offset);
+            data.Slice(offset, chunk).CopyTo(blk.GetSpan().Slice(blockOff, chunk));
+            GC.KeepAlive(blk);
+            offset += chunk;
+            _position += chunk;
+        }
+    }
+
+    public bool CopyFromBlob(ChunkedRamBlob source, long sourceOffset, long count)
+    {
+        if (count <= 0)
+            return true;
+        if (_position + count > _totalLength || sourceOffset < 0 || sourceOffset + count > source.Length)
+            return false;
+
+        long remaining = count;
+        long srcCursor = sourceOffset;
+        while (remaining > 0)
+        {
+            int blockIdx = (int)(_position / _blockSize);
+            int blockOff = (int)(_position % _blockSize);
+            NativeVirtualMemoryBlock blk = _blocks[blockIdx];
+            int chunk = (int)Math.Min(blk.Capacity - blockOff, remaining);
+            int got = source.ReadAt(srcCursor, blk.GetSpan().Slice(blockOff, chunk));
+            GC.KeepAlive(blk);
+            if (got != chunk)
+                return false;
+            srcCursor += chunk;
+            _position += chunk;
+            remaining -= chunk;
+        }
+        return true;
+    }
+}
+
+/// <summary>
 /// 具原子參考計數安全保護之大記憶體切片租約；呼叫端透過 using 持有期間確保底層 VirtualAlloc 記憶體不被並行回收，結束即安全歸還參考。
 /// </summary>
 public sealed class RamBlobLease : IDisposable
@@ -447,6 +514,92 @@ public sealed class RamSegmentStore : IDisposable
             return true;
         }
         return false;
+    }
+
+    public bool TryLeaseTransient(string transientKey, out RamBlobLease? lease)
+    {
+        lease = null;
+        if (IsDisposed)
+            return false;
+
+        if (_transients.TryGetValue(transientKey, out ChunkedRamBlob? blob) && blob.TryAddRef())
+        {
+            lease = new RamBlobLease(blob);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 直接配置精準長度的原生 Win32 VirtualAlloc 分塊並以零 LOH 配置寫入器填入位元組（供純 C# PureFmp4Muxer 零子程序音畫封裝使用）。
+    /// 若空間不足或寫入過程發生例外，自動完整 VirtualFree 並歸還配額。
+    /// </summary>
+    public ChunkedRamBlob? TryCreateBlobDirect(long exactTotalBytes, Func<NativeRamBlobWriter, bool> writerCallback)
+    {
+        if (IsDisposed || exactTotalBytes <= 0)
+            return null;
+
+        int fullBlocks = (int)(exactTotalBytes / ChunkedRamBlob.DefaultBlockSize);
+        int tailBytes = (int)(exactTotalBytes % ChunkedRamBlob.DefaultBlockSize);
+        int blockCount = fullBlocks + (tailBytes > 0 ? 1 : 0);
+        if (blockCount <= 0)
+            return null;
+
+        long totalCommitted = (long)fullBlocks * ((ChunkedRamBlob.DefaultBlockSize + 4095L) & ~4095L) +
+                              (tailBytes > 0 ? ((tailBytes + 4095L) & ~4095L) : 0L);
+
+        if (!TryReserveBytes(totalCommitted))
+            return null;
+
+        var blocks = new NativeVirtualMemoryBlock[blockCount];
+        long actualCommitted = 0L;
+        int allocatedCount = 0;
+
+        void FreeAllocated()
+        {
+            for (int i = 0; i < allocatedCount; i++)
+            {
+                ((IDisposable)blocks[i]).Dispose();
+            }
+            ReleaseReservedBytes(totalCommitted);
+            InvalidateSystemMemoryCache();
+        }
+
+        try
+        {
+            for (int i = 0; i < blockCount; i++)
+            {
+                int sz = (i < fullBlocks) ? ChunkedRamBlob.DefaultBlockSize : tailBytes;
+                NativeVirtualMemoryBlock? blk = NativeVirtualMemoryBlock.TryAllocate(sz);
+                if (blk == null)
+                {
+                    FreeAllocated();
+                    return null;
+                }
+                blocks[i] = blk;
+                actualCommitted += blk.CommittedBytes;
+                allocatedCount++;
+            }
+
+            int blockSize = blockCount == 1
+                ? (int)exactTotalBytes
+                : ChunkedRamBlob.DefaultBlockSize;
+
+            var writer = new NativeRamBlobWriter(blocks, blockSize, exactTotalBytes);
+            if (!writerCallback(writer) || writer.Position != exactTotalBytes)
+            {
+                FreeAllocated();
+                return null;
+            }
+
+            long seq = Interlocked.Increment(ref _sequenceCounter);
+            return new ChunkedRamBlob(blocks, blockSize, exactTotalBytes, actualCommitted, seq);
+        }
+        catch
+        {
+            FreeAllocated();
+            return null;
+        }
     }
 
     public bool TryGetSegmentUrl(string segmentFileName, out string? url)

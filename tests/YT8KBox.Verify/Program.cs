@@ -23,6 +23,7 @@ bool onlyStage17 = args.Contains("--stage17", StringComparer.OrdinalIgnoreCase);
 bool onlyStage18 = args.Contains("--stage18", StringComparer.OrdinalIgnoreCase);
 bool onlyStage19 = args.Contains("--stage19", StringComparer.OrdinalIgnoreCase);
 bool onlyStage20 = args.Contains("--stage20", StringComparer.OrdinalIgnoreCase);
+bool onlyStage21 = args.Contains("--stage21", StringComparer.OrdinalIgnoreCase);
 string verifyWorkRoot = Path.Combine(Path.GetTempPath(), $"YT8KBox_DeepAudit_{DateTime.Now:yyyyMMdd_HHmmss}");
 Directory.CreateDirectory(verifyWorkRoot);
 
@@ -53,7 +54,7 @@ try
     Assert(bestEnc.Supports8K, "首選編碼器必須支援 8K");
     Assert(movEnc.CodecFamily != VideoCodecFamily.Av1, ".mov 容器必須強制排除 AV1 編碼器以防止檔頭崩潰");
 
-    if (!onlyStage12 && !onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
+    if (!onlyStage12 && !onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     bool hasRealSaFolder = Directory.Exists(sampleSaFolder) &&
                            Directory.GetFiles(sampleSaFolder, "*.jpg", SearchOption.AllDirectories).Length > 0 &&
@@ -621,7 +622,7 @@ try
     // =========================================================================
     // [階段 12/14] 全格式終極相容（錯誤副檔名 / QOI / JP2 / EXR / SVG / ProRes 4444 Alpha / Display P3 / 10-bit 4:2:2 / IVF / SoXR 44.1kHz）與 8K 10-bit 客觀 PSNR 保真驗證
     // =========================================================================
-    if (!onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
+    if (!onlyStage13 && !onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     Console.WriteLine("\n[階段 12/14] 實測全格式終極相容、錯誤副檔名自動修復、廣色域/Alpha 影片與 8K 10-bit 客觀 PSNR 保真度...");
     if (bestEnc.Vendor == GpuVendor.Intel)
@@ -808,7 +809,7 @@ try
     Assert(psnrAvg >= 43.0, $"8K 10-bit 客觀保真度 PSNR ({psnrAvg:F2} dB) 低於最高保真門檻 43.0 dB！");
     }
 
-    if (!onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
+    if (!onlyStage14 && !onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     // =========================================================================
     // [階段 13/14] 光碟 .VOB / .ISO 零複製直讀、各式通話錄音/語音檔極速典藏卡片、垃圾檔防誤抓、民國年排序與「分 Part 滾動合併即時釋放暫存」實測
@@ -1002,7 +1003,7 @@ try
     Console.WriteLine($"  -> 光碟 VOB / ISO-9660+Joliet 零複製 / 6 筆通話錄音極速封裝 / 分 Part 滾動合併 ({s13Job.Parts.Count} Parts) + SRT/TXT/CSV 與即時暫存清理 100% 通過！");
     }
 
-    if (!onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
+    if (!onlyStage15 && !onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     // =========================================================================
     // [階段 14/15] 250 筆巨量零遺漏 SRT／TXT／CSV 驗證 + 真實本機 HTTP YouTube Data API v3 極速斷點續傳（OAuth PKCE / DPAPI / 401 權杖續期 / 503 斷線 308 續傳 / multipart SRT 字幕 / SHA-256 位元一致）
@@ -1011,7 +1012,7 @@ try
     await RunStage14SrtAndYouTubeApiProtocolTestAsync(verifyWorkRoot);
     }
 
-    if (!onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
+    if (!onlyStage16 && !onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     // =========================================================================
     // [階段 15/17] 彈性空間調度實測：每 Part 自動暫停 -> 清除暫存 -> 刪本機 Part01 釋放空間 -> 跨重啟續作 Part02（絕不重做 Part01）-> 檔案總管手動刪 Part02 -> 完卷 Part03 + 手動「提前封裝已轉切片」
@@ -1020,7 +1021,7 @@ try
     await RunStage15FlexibleSpaceResumeTestAsync(verifyWorkRoot, hwService);
     }
 
-    if (!onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20)
+    if (!onlyStage17 && !onlyStage18 && !onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     // =========================================================================
     // [階段 16/18] 損毀檔不卡死提前滾動合併 + 手動逐卷提前封裝 + 截斷 JPEG 容錯搶救 + 大記憶體零 SSD 寫入 Raw YUV 位元一致驗證
@@ -1029,7 +1030,7 @@ try
     await RunStage16FailedSkipAndRamPoolTestAsync(verifyWorkRoot, hwService);
     }
 
-    if (!onlyStage18 && !onlyStage19 && !onlyStage20)
+    if (!onlyStage18 && !onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     // =========================================================================
     // [階段 17/18] 單趟 -moov_size 快啟（免二次重寫 SSD）+ 純 C# 零子程序 MP4 時長精準對照 + 指定單卷獨立重做（已刪檔補做、不影響他卷與暫停態補做）
@@ -1038,7 +1039,7 @@ try
     await RunStage17SinglePartRebuildAndFastStartTestAsync(verifyWorkRoot, hwService);
     }
 
-    if (!onlyStage19 && !onlyStage20)
+    if (!onlyStage19 && !onlyStage20 && !onlyStage21)
     {
     // =========================================================================
     // [階段 18/20] 極致大記憶體零 SSD 中繼寫入引擎全流程實機驗證（照片批次 + 影片 + 錄音 0 Bytes 中繼檔、磁碟+RAM 混合直出、RAM 滿水位自動成卷）
@@ -1047,7 +1048,7 @@ try
     await RunStage18ZeroSsdRamSegmentPipelineTestAsync(verifyWorkRoot, hwService);
     }
 
-    if (!onlyStage20)
+    if (!onlyStage20 && !onlyStage21)
     {
     // =========================================================================
     // [階段 19/20] 原生 VirtualAlloc/VirtualFree 即時歸還 Commit + ProcessRunner 雙向 Pipe 故障防死鎖 + HTTP 並行移除安全 + RAM 滿載落盤湊滿單卷
@@ -1056,14 +1057,23 @@ try
     await RunStage19NativeVirtualMemoryAndDeadlockImmunityTestAsync(verifyWorkRoot, hwService);
     }
 
+    if (!onlyStage21)
+    {
     // =========================================================================
-    // [階段 20/20] 完整典藏版 SRT 字幕升級實測（照片完整 EXIF/GPS + 影片 ISO 6709 GPS + 台灣郵政格式反向地理編碼 + 磁碟快取 + 429 備援 + 刪主影片後一鍵升級舊 Part SRT）
+    // [階段 20/21] 完整典藏版 SRT 字幕升級實測（照片完整 EXIF/GPS + 影片 ISO 6709 GPS + 台灣郵政格式反向地理編碼 + 磁碟快取 + 429 備援 + 刪主影片後一鍵升級舊 Part SRT）
     // =========================================================================
-    Console.WriteLine("\n[階段 20/20] 實測完整典藏版 SRT 字幕升級（全 EXIF/GPS/ISO 6709、真實台灣格式地址反查、快取、429 備援與一鍵升級歷史 SRT）...");
+    Console.WriteLine("\n[階段 20/21] 實測完整典藏版 SRT 字幕升級（全 EXIF/GPS/ISO 6709、真實台灣格式地址反查、快取、429 備援與一鍵升級歷史 SRT）...");
     await RunStage20RichExifAndTaiwanGpsSrtTestAsync(verifyWorkRoot, hwService);
+    }
+
+    // =========================================================================
+    // [階段 21/21] 全六大零畫質減損加速引擎與 SRT 重點優先排序實機驗證（純 C# PureFmp4Muxer、WIC+AVX2 Lanczos-3、6 幀 Micro-GOP 8K PSNR、BT.601 GPU 零複製、錄音批次 GPU 編碼、零等待預查詢與重疊合併）
+    // =========================================================================
+    Console.WriteLine("\n[階段 21/21] 實測全六大零畫質減損加速引擎與 SRT 重點資訊優先排序...");
+    await RunStage21SpeedEnginesAndPrioritySrtTestAsync(verifyWorkRoot, hwService);
 
     Console.WriteLine("\n=======================================================================");
-    Console.WriteLine("  🎉 全部 20 階段全方位除錯、光碟/ISO/錄音、典藏完整 EXIF＋台灣地址 SRT、YouTube API、彈性空間調度、單卷重做、零 SSD 大記憶體與防死鎖原生存取實測 100% 通過 (0 錯誤)！");
+    Console.WriteLine("  🎉 全部 21 階段全方位除錯、光碟/ISO/錄音、重點優先完整 EXIF＋台灣地址 SRT、純 C# 零子程序封裝、WIC+AVX2 加速、6 幀 Micro-GOP 8K、錄音批次 GPU、零等待管線與零 SSD 大記憶體實測 100% 通過 (0 錯誤)！");
     Console.WriteLine("=======================================================================");
 }
 finally
@@ -2834,6 +2844,456 @@ static async Task RunStage20RichExifAndTaiwanGpsSrtTestAsync(string workRoot, Ha
         "20C 一鍵升級後 SRT 未完整還原全部 EXIF 與台灣地址！");
 
     Console.WriteLine($"  -> 20C 完整典藏版 SRT (3 筆含照片 EXIF/GPS 與影片 ISO 6709)、CSV 與刪檔後一鍵升級歷史 SRT 驗證 100% 通過（FFmpeg SubRip 0 錯誤）！");
+
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+    if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);
+}
+
+static async Task RunStage21SpeedEnginesAndPrioritySrtTestAsync(string workRoot, HardwareAcceleratorService hwService)
+{
+    if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
+    if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
+
+    string s21Root = Path.Combine(workRoot, "Stage21_SpeedAndSrt");
+    Directory.CreateDirectory(s21Root);
+
+    // -------------------------------------------------------------------------
+    // 21A：SRT 重點資訊優先排序驗證（拍攝時間 + 設備 + 核心曝光 -> 地理位置 -> 檔名 -> 規格詳情 -> EXIF 尾段）
+    // -------------------------------------------------------------------------
+    var partSvc = new PartSplitterAndChapterService();
+    var demoPhotoItem = new MediaItem
+    {
+        Index = 0,
+        FileName = "IMG_101.jpg",
+        RelativePath = @"2025_台北旅行\IMG_101.jpg",
+        FullPath = Path.Combine(s21Root, "IMG_101.jpg"),
+        Kind = MediaKind.Photo,
+        CaptureTime = new DateTime(2025, 5, 12, 14, 32, 8, 421, DateTimeKind.Unspecified),
+        TimeSource = "EXIF DateTimeOriginal",
+        SourceWidth = 4032,
+        SourceHeight = 3024,
+        SourceFileSizeBytes = 3_850_000L,
+        EncodedDurationSeconds = 4.0
+    };
+    var demoRich = new MediaRichMetadata
+    {
+        CaptureUtcOffset = "+08:00",
+        CameraMake = "Apple",
+        CameraModel = "iPhone 15 Pro",
+        LensModel = "iPhone 15 Pro back triple camera 6.765mm f/1.78",
+        FNumber = "f/1.8",
+        ExposureTime = "1/500s",
+        IsoSpeed = "ISO 80",
+        FocalLength = "6.8mm",
+        FocalLength35mm = "24mm",
+        WhiteBalance = "自動白平衡",
+        MeteringMode = "多區測光",
+        GpsLatitude = 25.033964,
+        GpsLongitude = 121.564468,
+        GpsAltitudeMeters = 42.5,
+        GpsImgDirectionDegrees = 52.0,
+        GpsImgDirectionRef = "T",
+        TaiwanFormattedAddress = "台灣 110 臺北市信義區市府路45號 (台北101)"
+    };
+    demoRich.ExtraTags.Add(new KeyValuePair<string, string>("Software", "17.4.1"));
+    demoRich.ExtraTags.Add(new KeyValuePair<string, string>("Artist", "王小明"));
+
+    string srt21 = partSvc.GenerateSrtSubtitle([demoPhotoItem], 4.0, new Dictionary<int, MediaRichMetadata> { [0] = demoRich });
+    string[] srtLines = srt21.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    Assert(srtLines.Length >= 7, $"21A SRT 列數不足，實際 {srtLines.Length}:\n{srt21}");
+    string line1 = srtLines[2];
+    string line2 = srtLines[3];
+    string line3 = srtLines[4];
+    string line4 = srtLines[5];
+    string line5 = srtLines[6];
+
+    Assert(line1.Contains("2025-05-12 14:32:08.421 (+08:00)", StringComparison.Ordinal) &&
+           line1.Contains("Apple iPhone 15 Pro", StringComparison.Ordinal) &&
+           line1.Contains("f/1.8 1/500s ISO 80 6.8mm(等效24mm)", StringComparison.Ordinal) &&
+           !line1.Contains("規格：", StringComparison.Ordinal) &&
+           !line1.Contains("EXIF：", StringComparison.Ordinal),
+        $"21A 第 1 列必須優先呈現「拍攝時間 + 設備 + 核心曝光」，實際：{line1}");
+    Assert(line2.StartsWith("地點：台灣 110 臺北市信義區市府路45號", StringComparison.Ordinal) &&
+           line2.Contains("GPS：", StringComparison.Ordinal) &&
+           line2.Contains("海拔 +42.5m", StringComparison.Ordinal),
+        $"21A 第 2 列必須優先呈現「地理位置與 GPS」，實際：{line2}");
+    Assert(line3.StartsWith("檔名：IMG_101.jpg", StringComparison.Ordinal) &&
+           line3.Contains("路徑：2025_台北旅行/IMG_101.jpg", StringComparison.Ordinal),
+        $"21A 第 3 列必須優先呈現「檔名＋路徑」，實際：{line3}");
+    Assert(line4.StartsWith("規格：照片", StringComparison.Ordinal) &&
+           line4.Contains("4032×3024", StringComparison.Ordinal) &&
+           line4.Contains("鏡頭：", StringComparison.Ordinal) &&
+           line4.Contains("自動白平衡", StringComparison.Ordinal) &&
+           line4.Contains("來源：EXIF DateTimeOriginal", StringComparison.Ordinal),
+        $"21A 第 4 列必須呈現次要規格與鏡頭詳情，實際：{line4}");
+    Assert(line5.StartsWith("EXIF：", StringComparison.Ordinal) &&
+           line5.Contains("Software=17.4.1", StringComparison.Ordinal) &&
+           line5.Contains("Artist=王小明", StringComparison.Ordinal),
+        $"21A 第 5 列起必須保留完整 EXIF 尾段，實際：{line5}");
+
+    string s21SrtPath = Path.Combine(s21Root, "priority_check.srt");
+    File.WriteAllText(s21SrtPath, srt21, PortableEnvironment.Utf8NoBom);
+    var srt21Parse = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-hide_banner", "-loglevel", "error", "-i", PortableEnvironment.ToFfmpegFileUrl(s21SrtPath), "-f", "webvtt", "-"
+    ]);
+    Assert(srt21Parse.ExitCode == 0 && string.IsNullOrWhiteSpace(srt21Parse.StandardError),
+        $"21A FFmpeg 剖析重點優先 SRT 失敗: {srt21Parse.StandardError}");
+    Console.WriteLine("  -> 21A SRT 重點資訊優先排序（時間/設備/核心曝光 -> 地點/GPS -> 檔名 -> 規格/鏡頭 -> EXIF 尾段）與 FFmpeg 解析 100% 通過！");
+
+    // -------------------------------------------------------------------------
+    // 21C：Zero-Extent + AVX2 SIMD 精確像素驗證 + 原生 WIC 8-bit sRGB JPEG Lanczos-3 畫質 PSNR / 速度 / SHA-256 一致性 / Display P3 安全退回
+    // -------------------------------------------------------------------------
+    var decoder = new PhotoDecoderService();
+    string s21ImgDir = Path.Combine(s21Root, "ImgBench");
+    Directory.CreateDirectory(s21ImgDir);
+
+    // 21C-1：精確 BT.709 像素驗證（覆蓋 AVX2 16-pixel 主迴圈與純量尾端）
+    string solidPng = Path.Combine(s21ImgDir, "solid_red.png");
+    using (var redImg = new MagickImage(new MagickColor("#FF0000"), 64, 64))
+    {
+        redImg.ColorSpace = ColorSpace.sRGB;
+        redImg.Write(solidPng);
+    }
+    var redItem = new MediaItem { Index = 0, FullPath = solidPng, FileName = "solid_red.png", Kind = MediaKind.Photo };
+    {
+        using var pool10 = new RawFrameMemoryPool((int)PhotoDecoderService.ComputeRawYuvFrameByteLength(64, 64, "p010le"), 64 * 64 * 3 * 2);
+        bool ok10 = decoder.TryRenderPhotoItemToRawYuvAdaptive(redItem, 64, 64, "p010le", pool10, Path.Combine(s21ImgDir, "no.yuv"),
+            out PooledRawYuvBuffer? b10, out _, out _, out _, out string? e10);
+        Assert(ok10 && b10 != null, $"21C-1 10-bit 紅塊 AVX2 渲染失敗: {e10}");
+        ushort y10 = (ushort)(BitConverter.ToUInt16(b10!.Buffer, 0) >> 6);
+        int uvOff10 = 64 * 64 * 2;
+        ushort cb10 = (ushort)(BitConverter.ToUInt16(b10.Buffer, uvOff10) >> 6);
+        ushort cr10 = (ushort)(BitConverter.ToUInt16(b10.Buffer, uvOff10 + 2) >> 6);
+        b10.Dispose();
+        Assert(y10 == 250 && cb10 == 409 && cr10 == 960,
+            $"21C-1 AVX2 10-bit 純紅 BT.709 預期 (250,409,960)，實際 ({y10},{cb10},{cr10})");
+
+        using var pool8 = new RawFrameMemoryPool((int)PhotoDecoderService.ComputeRawYuvFrameByteLength(64, 64, "nv12"), 64 * 64 * 3);
+        bool ok8 = decoder.TryRenderPhotoItemToRawYuvAdaptive(redItem, 64, 64, "nv12", pool8, Path.Combine(s21ImgDir, "no8.yuv"),
+            out PooledRawYuvBuffer? b8, out _, out _, out _, out string? e8);
+        Assert(ok8 && b8 != null, $"21C-1 8-bit 紅塊 AVX2 渲染失敗: {e8}");
+        byte y8 = b8!.Buffer[0];
+        int uvOff8 = 64 * 64;
+        byte cb8 = b8.Buffer[uvOff8];
+        byte cr8 = b8.Buffer[uvOff8 + 1];
+        b8.Dispose();
+        Assert(y8 == 63 && cb8 == 102 && cr8 == 240,
+            $"21C-1 AVX2 8-bit 純紅 BT.709 預期 (63,102,240)，實際 ({y8},{cb8},{cr8})");
+    }
+
+    // 21C-2：高解析直式 EXIF Orientation=6 (4032x3024 旋轉後為 3024x4032 直式!) 標準 sRGB JPEG 實機 8K PSNR 與速度基準
+    string portraitJpg = Path.Combine(s21ImgDir, "portrait_rot6_4032x3024.jpg");
+    using (var pImg = new MagickImage("plasma:fractal", 4032, 3024))
+    {
+        pImg.ColorSpace = ColorSpace.sRGB;
+        pImg.Orientation = Orientation.RightTop;
+        pImg.Format = MagickFormat.Jpg;
+        pImg.Quality = 90;
+        var exifRot = new ExifProfile();
+        exifRot.SetValue(ExifTag.Orientation, (ushort)6);
+        pImg.SetProfile(exifRot);
+        pImg.Write(portraitJpg);
+    }
+
+    var portraitItem = new MediaItem { Index = 0, FullPath = portraitJpg, FileName = "portrait_rot6_4032x3024.jpg", Kind = MediaKind.Photo };
+    int frame8kBytes = (int)PhotoDecoderService.ComputeRawYuvFrameByteLength(7680, 4320, "p010le");
+    string wic8kYuv = Path.Combine(s21ImgDir, "wic_8k.yuv");
+    string magick8kYuv = Path.Combine(s21ImgDir, "magick_8k.yuv");
+
+    PhotoDecoderService.ResetFastWicJpegHitCount();
+    var swWic = Stopwatch.StartNew();
+    PhotoDecoderService.EnableFastWicJpegPath = true;
+    using (var pool8k = new RawFrameMemoryPool(frame8kBytes, (long)frame8kBytes * 2))
+    {
+        bool wOk = decoder.TryRenderPhotoItemToRawYuvAdaptive(portraitItem, 7680, 4320, "p010le", pool8k, Path.Combine(s21ImgDir, "unused.yuv"),
+            out PooledRawYuvBuffer? wBuf, out _, out int ww, out int wh, out string? wErr);
+        swWic.Stop();
+        Assert(wOk && wBuf != null && ww == 3024 && wh == 4032,
+            $"21C-2 WIC 直式 EXIF=6 8K 渲染失敗或旋轉尺寸不符 (預期 3024x4032)，實際 ok={wOk}, {ww}x{wh}, wicHits={PhotoDecoderService.FastWicJpegHitCount}, err={wErr}");
+        Assert(PhotoDecoderService.FastWicJpegHitCount == 1,
+            $"21C-2 標準 sRGB JPEG 必須實際命中 WIC 極速路徑，實際 FastWicJpegHitCount={PhotoDecoderService.FastWicJpegHitCount}, SkipReason={PhotoDecoderService.LastFastWicSkipReason}");
+        ushort borderY = (ushort)(BitConverter.ToUInt16(wBuf!.Buffer, 0) >> 6);
+        ushort borderU = (ushort)(BitConverter.ToUInt16(wBuf.Buffer, 7680 * 4320 * 2) >> 6);
+        Assert(borderY == 64 && borderU == 512, $"21C-2 直式黑邊非 BT.709 標準黑: Y={borderY}, U={borderU}");
+        File.WriteAllBytes(wic8kYuv, wBuf.Buffer.AsSpan(0, wBuf.Length));
+        wBuf.Dispose();
+    }
+
+    var swMagick = Stopwatch.StartNew();
+    PhotoDecoderService.EnableFastWicJpegPath = false;
+    using (var pool8kM = new RawFrameMemoryPool(frame8kBytes, (long)frame8kBytes * 2))
+    {
+        bool mOk = decoder.TryRenderPhotoItemToRawYuvAdaptive(portraitItem, 7680, 4320, "p010le", pool8kM, Path.Combine(s21ImgDir, "unusedM.yuv"),
+            out PooledRawYuvBuffer? mBuf, out _, out int mw, out int mh, out string? mErr);
+        swMagick.Stop();
+        Assert(mOk && mBuf != null && mw == 3024 && mh == 4032,
+            $"21C-2 Magick 直式 EXIF=6 8K 渲染失敗: ok={mOk}, {mw}x{mh}, err={mErr}");
+        File.WriteAllBytes(magick8kYuv, mBuf!.Buffer.AsSpan(0, mBuf.Length));
+        mBuf.Dispose();
+    }
+    PhotoDecoderService.EnableFastWicJpegPath = true;
+
+    var psnrWicRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-hide_banner",
+        "-f", "rawvideo", "-pix_fmt", "p010le", "-s", "7680x4320", "-i", wic8kYuv,
+        "-f", "rawvideo", "-pix_fmt", "p010le", "-s", "7680x4320", "-i", magick8kYuv,
+        "-lavfi", "psnr", "-f", "null", "-"
+    ]);
+    var psnrMatch = System.Text.RegularExpressions.Regex.Match(psnrWicRes.StandardError, @"average:(?<avg>[\d\.]+|inf)");
+    Assert(psnrMatch.Success, $"21C-2 無法取得 WIC vs Magick 8K PSNR: {psnrWicRes.StandardError}");
+    double wicPsnr = psnrMatch.Groups["avg"].Value == "inf" ? 99.0 : double.Parse(psnrMatch.Groups["avg"].Value, System.Globalization.CultureInfo.InvariantCulture);
+    Assert(wicPsnr >= 45.0, $"21C-2 WIC+AVX2 Lanczos-3 vs Magick Q16 8K PSNR 過低 ({wicPsnr:F2} dB < 45.0 dB)！");
+    File.Delete(wic8kYuv);
+    File.Delete(magick8kYuv);
+
+    // 21C-3：WIC 快速路徑下記憶體版 vs 磁碟版 4 種像素格式 SHA-256 100% 位元一致
+    foreach (string pf in new[] { "p010le", "nv12", "yuv420p10le", "yuv420p" })
+    {
+        int w = 640, h = 360;
+        int len = (int)PhotoDecoderService.ComputeRawYuvFrameByteLength(w, h, pf);
+        string diskYuv = Path.Combine(s21ImgDir, $"wic_disk_{pf}.yuv");
+        Assert(decoder.TryRenderPhotoToRawYuv(portraitJpg, w, h, pf, diskYuv, out _, out _, out _), $"21C-3 WIC 磁碟版 ({pf}) 失敗");
+        using var pSmall = new RawFrameMemoryPool(len, len * 2);
+        Assert(decoder.TryRenderPhotoItemToRawYuvAdaptive(portraitItem, w, h, pf, pSmall, Path.Combine(s21ImgDir, $"no_{pf}.yuv"),
+            out PooledRawYuvBuffer? mb, out _, out _, out _, out _) && mb != null, $"21C-3 WIC 記憶體版 ({pf}) 失敗");
+        string sDisk = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(diskYuv)));
+        string sRam = Convert.ToHexString(SHA256.HashData(mb!.Buffer.AsSpan(0, mb.Length)));
+        mb.Dispose();
+        Assert(sDisk == sRam, $"21C-3 WIC ({pf}) 記憶體 vs 磁碟 SHA-256 必須 100% 一致！Disk={sDisk}, RAM={sRam}");
+    }
+    // 21C-4：驗證帶 ICC Profile (AdobeRGB) 之 JPEG 強制走 Magick.NET Q16 色彩管理，不被 WIC 快速路徑吃掉造成色偏！
+    string iccJpg = Path.Combine(s21ImgDir, "adobergb_icc.jpg");
+    using (var iccImg = new MagickImage(new MagickColor("#00FF00"), 128, 128))
+    {
+        iccImg.SetProfile(ColorProfiles.AdobeRGB1998);
+        iccImg.Format = MagickFormat.Jpg;
+        iccImg.Quality = 98;
+        iccImg.Write(iccJpg);
+    }
+    {
+        var iccItem = new MediaItem { Index = 0, FullPath = iccJpg, FileName = "adobergb_icc.jpg", Kind = MediaKind.Photo };
+        int iccLen = (int)PhotoDecoderService.ComputeRawYuvFrameByteLength(128, 128, "p010le");
+        using var poolIcc = new RawFrameMemoryPool(iccLen, iccLen * 2);
+        long wicHitsBeforeIcc = PhotoDecoderService.FastWicJpegHitCount;
+        PhotoDecoderService.EnableFastWicJpegPath = true;
+        Assert(decoder.TryRenderPhotoItemToRawYuvAdaptive(iccItem, 128, 128, "p010le", poolIcc, Path.Combine(s21ImgDir, "no_icc1.yuv"),
+            out PooledRawYuvBuffer? bIcc1, out _, out _, out _, out _) && bIcc1 != null, "21C-4 ICC JPEG 啟用 WIC 開關應安全回退 Magick");
+        Assert(PhotoDecoderService.FastWicJpegHitCount == wicHitsBeforeIcc,
+            "21C-4 帶 ICC Profile 之 JPEG 絕不可誤入 WIC 快速路徑！");
+        string shaIcc1 = Convert.ToHexString(SHA256.HashData(bIcc1!.Buffer.AsSpan(0, bIcc1.Length)));
+        bIcc1.Dispose();
+
+        PhotoDecoderService.EnableFastWicJpegPath = false;
+        Assert(decoder.TryRenderPhotoItemToRawYuvAdaptive(iccItem, 128, 128, "p010le", poolIcc, Path.Combine(s21ImgDir, "no_icc2.yuv"),
+            out PooledRawYuvBuffer? bIcc2, out _, out _, out _, out _) && bIcc2 != null, "21C-4 ICC JPEG Magick 基準失敗");
+        string shaIcc2 = Convert.ToHexString(SHA256.HashData(bIcc2!.Buffer.AsSpan(0, bIcc2.Length)));
+        bIcc2.Dispose();
+        PhotoDecoderService.EnableFastWicJpegPath = true;
+        Assert(shaIcc1 == shaIcc2, "21C-4 帶 AdobeRGB ICC 之 JPEG 必須 100% 安全退回 Magick Q16（SHA-256 逐位元一致）！");
+    }
+    Console.WriteLine($"  -> 21C Zero-Extent + AVX2 SIMD + WIC Lanczos-3 實機 8K 直式 EXIF=6 驗證通過：WIC={swWic.ElapsedMilliseconds}ms vs Magick={swMagick.ElapsedMilliseconds}ms ({(double)Math.Max(1, swMagick.ElapsedMilliseconds) / Math.Max(1, swWic.ElapsedMilliseconds):F2}x)，8K P010LE PSNR={wicPsnr:F2} dB，4 格式 RAM/Disk SHA-256 與 ICC 安全回退 100% 一致！");
+
+    // -------------------------------------------------------------------------
+    // 21D-1：6 幀 Micro-GOP 8K 10-bit PSNR >= 43.0 dB + 純 C# PureFmp4Muxer 單張實機驗證
+    // -------------------------------------------------------------------------
+    var hw = await hwService.GetCapabilitiesAsync(forceReprobe: false);
+    var preset8k = QualityPreset.Default; // 8k60_10bit_mp4
+    var enc8k = hwService.SelectBestEncoder(hw, preset8k, "auto");
+    Assert(SegmentTranscoderService.ComputePhotoUnitFrames(preset8k, 240) == 6,
+        $"21D 60fps 照片 Micro-GOP 必須為 6 幀，實際 {SegmentTranscoderService.ComputePhotoUnitFrames(preset8k, 240)}");
+
+    string s21Micro8kDir = Path.Combine(s21Root, "MicroGop8K");
+    Directory.CreateDirectory(s21Micro8kDir);
+    string rich4kPhoto = Path.Combine(s21Micro8kDir, "rich_4k_texture.jpg");
+    using (var tex = new MagickImage("plasma:fractal", 3840, 2160))
+    {
+        tex.Format = MagickFormat.Jpg;
+        tex.Quality = 95;
+        tex.Write(rich4kPhoto);
+    }
+    using (var ram8k = RamSegmentStore.CreateWithCustomBudget(512L * 1024L * 1024L))
+    using (var pool8kEnc = new RawFrameMemoryPool(frame8kBytes, (long)frame8kBytes * 2))
+    {
+        Assert(ram8k != null, "21D 無法建立 8K RAM 暫存池");
+        var tc8k = new SegmentTranscoderService();
+        string? silent8k = await tc8k.EnsureSharedSilentAudioAsync(preset8k, 1.0, s21Micro8kDir, CancellationToken.None, ram8k);
+        var item8k = new MediaItem { Index = 0, FullPath = rich4kPhoto, FileName = "rich_4k_texture.jpg", Kind = MediaKind.Photo, SegmentFileName = "seg_8k_6f.mp4" };
+        string ref8kYuv = Path.Combine(s21Micro8kDir, "ref8k_p010le.yuv");
+        Assert(decoder.TryRenderPhotoToRawYuv(rich4kPhoto, 7680, 4320, "p010le", ref8kYuv, out _, out _, out string? r8Err),
+            $"21D 生成 8K 參考 YUV 失敗: {r8Err}");
+
+        var prep8k = tc8k.PrepareWorkItemOnCpu(item8k, preset8k, enc8k, true, s21Micro8kDir, s21Micro8kDir, CancellationToken.None, pool8kEnc, ram8k);
+        var out8k = await tc8k.TranscodeItemAsync(
+            item8k, preset8k, enc8k, true, 1.0, s21Micro8kDir, CancellationToken.None,
+            prep8k.PreRenderedCanvasPath, prep8k.PreRenderedPixelFormat, prep8k.PreDecodedWidth, prep8k.PreDecodedHeight,
+            silent8k, hw.PrimaryHardwareAdapterIndex, 1, s21Micro8kDir, prep8k.PreRenderedRawYuvBuffer, pool8kEnc,
+            ramStore: ram8k);
+        Assert(out8k.StoredInRam && tc8k.PureCSharpMuxCount >= 1,
+            $"21D 8K 照片應全程走純 C# PureFmp4Muxer 直存 RAM，實際 StoredInRam={out8k.StoredInRam}, PureMux={tc8k.PureCSharpMuxCount}");
+
+        string out8kMp4 = Path.Combine(s21Micro8kDir, "micro6f_8k.mp4");
+        Assert(ram8k!.TryLeaseSegment(out8k.SegmentFileName, out RamBlobLease? l8k) && l8k != null, "無法租借 8K RAM 切片");
+        using (l8k) { await l8k!.Blob.WriteToFileAsync(out8kMp4, CancellationToken.None); }
+        await VerifyVideoStreamDualDecodeAsync(out8kMp4, 7680, 4320, "aac");
+
+        var psnr8kRes = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-hide_banner",
+            "-f", "rawvideo", "-pix_fmt", "p010le", "-s", "7680x4320", "-framerate", "60", "-i", ref8kYuv,
+            "-t", "0.05", "-i", out8kMp4,
+            "-lavfi", "[0:v]format=yuv420p10le[ref];[1:v]select=eq(n\\,0),format=yuv420p10le[enc];[enc][ref]psnr",
+            "-frames:v", "1", "-f", "null", "-"
+        ]);
+        var m8k = System.Text.RegularExpressions.Regex.Match(psnr8kRes.StandardError, @"average:(?<avg>[\d\.]+|inf)");
+        Assert(m8k.Success, $"21D 無法計算 8K 6 幀 Micro-GOP PSNR: {psnr8kRes.StandardError}");
+        double psnr8k = m8k.Groups["avg"].Value == "inf" ? 99.0 : double.Parse(m8k.Groups["avg"].Value, System.Globalization.CultureInfo.InvariantCulture);
+        Assert(psnr8k >= 43.0, $"21D 6 幀 Micro-GOP 8K 10-bit PSNR 不足 ({psnr8k:F2} dB < 43.0 dB)！");
+        Console.WriteLine($"  -> 21D-1 6 幀 Micro-GOP 8K 60P 10-bit 實機編碼＋純 C# 零子程序封裝驗證通過：PSNR={psnr8k:F2} dB (>= 43.0 dB)，雙解碼 0 錯誤！");
+    }
+
+    // -------------------------------------------------------------------------
+    // 21B + 21D-2 + 21E：整合端到端實機測試（6 張照片 1.25s = 75 幀含餘數裁切 + 1 支 BT.601 16:9 影片 + 4 支不同長度錄音批次 GPU + 背景 GPS 預查詢 + FFprobe 快取 + 重疊滾動合併）
+    // -------------------------------------------------------------------------
+    string s21In = Path.Combine(s21Root, "E2E_Input");
+    string s21Out = Path.Combine(s21Root, "E2E_Output");
+    Directory.CreateDirectory(s21In);
+    Directory.CreateDirectory(s21Out);
+
+    DateTime tBase = new(2025, 6, 1, 10, 0, 0);
+    for (int i = 0; i < 6; i++)
+    {
+        string p = Path.Combine(s21In, $"{tBase.AddSeconds(i * 10):yyyyMMdd_HHmmss}_p{i}.jpg");
+        using var img = new MagickImage($"xc:hsl({(i * 55) % 360},75%,45%)", (uint)(i % 2 == 0 ? 1920 : 1080), (uint)(i % 2 == 0 ? 1080 : 1920));
+        img.ColorSpace = ColorSpace.sRGB;
+        img.Format = MagickFormat.Jpg;
+        img.Quality = 92;
+        if (i < 2)
+        {
+            var ep = new ExifProfile();
+            ep.SetValue(ExifTag.GPSLatitudeRef, "N");
+            ep.SetValue(ExifTag.GPSLatitude, [new Rational(25, 1), new Rational(2 + (uint)i, 1), new Rational(10, 1)]);
+            ep.SetValue(ExifTag.GPSLongitudeRef, "E");
+            ep.SetValue(ExifTag.GPSLongitude, [new Rational(121, 1), new Rational(33, 1), new Rational(50, 1)]);
+            img.SetProfile(ep);
+        }
+        img.Write(p);
+    }
+
+    string bt601Vid = Path.Combine(s21In, $"{tBase.AddSeconds(70):yyyyMMdd_HHmmss}_bt601.mp4");
+    var rBt601 = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-t", "1.2", "-i", "testsrc2=s=1920x1080:r=30",
+        "-f", "lavfi", "-t", "1.2", "-i", "sine=frequency=440:sample_rate=48000",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-color_range", "tv", "-colorspace", "smpte170m", "-color_primaries", "smpte170m", "-color_trc", "smpte170m",
+        "-c:a", "aac", "-b:a", "192k",
+        "-metadata", "comment=BT601_Cache_Tag_Check",
+        bt601Vid
+    ]);
+    Assert(rBt601.ExitCode == 0, $"21B 產生 BT.601 測試影片失敗: {rBt601.StandardError}");
+
+    var audSpecs = new (string Name, string[] Args)[]
+    {
+        ($"{tBase.AddSeconds(100):yyyyMMdd_HHmmss}_a0.wav", ["-f", "lavfi", "-t", "1.1", "-i", "sine=frequency=440:sample_rate=16000", "-c:a", "pcm_s16le", "-ac", "1"]),
+        ($"{tBase.AddSeconds(110):yyyyMMdd_HHmmss}_a1.m4a", ["-f", "lavfi", "-t", "1.4", "-i", "sine=frequency=520:sample_rate=44100", "-c:a", "aac", "-b:a", "128k", "-ac", "1"]),
+        ($"{tBase.AddSeconds(120):yyyyMMdd_HHmmss}_a2.flac", ["-f", "lavfi", "-t", "1.7", "-i", "sine=frequency=600:sample_rate=48000", "-c:a", "flac", "-ac", "2"]),
+        ($"{tBase.AddSeconds(130):yyyyMMdd_HHmmss}_a3.opus", ["-f", "lavfi", "-t", "2.0", "-i", "sine=frequency=680:sample_rate=48000", "-c:a", "libopus", "-b:a", "64k", "-ac", "1"])
+    };
+    foreach (var sp in audSpecs)
+    {
+        var aArgs = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
+        aArgs.AddRange(sp.Args);
+        aArgs.Add(Path.Combine(s21In, sp.Name));
+        var rAud = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, aArgs);
+        Assert(rAud.ExitCode == 0, $"21D 產生測試錄音 {sp.Name} 失敗: {rAud.StandardError}");
+    }
+
+    int preGeoHits = 0;
+    using var geoListener = new TcpListener(IPAddress.Loopback, 0);
+    geoListener.Start();
+    int geoPort = ((IPEndPoint)geoListener.LocalEndpoint).Port;
+    using var geoServerCts = new CancellationTokenSource();
+    var geoServerTask = Task.Run(async () =>
+    {
+        while (!geoServerCts.IsCancellationRequested)
+        {
+            TcpClient cli;
+            try { cli = await geoListener.AcceptTcpClientAsync(geoServerCts.Token); }
+            catch { break; }
+            _ = Task.Run(async () =>
+            {
+                using (cli)
+                using (NetworkStream ns = cli.GetStream())
+                using (var rdr = new StreamReader(ns, Encoding.ASCII, false, 2048, true))
+                {
+                    await rdr.ReadLineAsync();
+                    while (!string.IsNullOrEmpty(await rdr.ReadLineAsync())) { }
+                    Interlocked.Increment(ref preGeoHits);
+                    string body = "{\"address\":{\"country\":\"台灣\",\"country_code\":\"tw\",\"postcode\":\"110\",\"city\":\"臺北市\",\"suburb\":\"信義區\",\"road\":\"市府路\",\"house_number\":\"45號\"}}";
+                    byte[] b = Encoding.UTF8.GetBytes(body);
+                    byte[] h = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {b.Length}\r\nConnection: close\r\n\r\n");
+                    await ns.WriteAsync(h);
+                    await ns.WriteAsync(b);
+                }
+            });
+        }
+    });
+
+    string s21GeoCache = Path.Combine(s21Root, "s21_geocode_cache.json");
+    using var s21Geocoder = new TaiwanReverseGeocoderService(
+        new ReverseGeocoderEndpoints
+        {
+            NominatimReverseBaseUrl = $"http://127.0.0.1:{geoPort}/reverse",
+            BigDataCloudReverseBaseUrl = $"http://127.0.0.1:{geoPort}/bdc",
+            NominatimMinIntervalMs = 0
+        },
+        customCacheFilePath: s21GeoCache);
+
+    MediaRichMetadataService.ClearFfprobeMetadataCache();
+    var q21 = new JobQueueManager(hwService)
+    {
+        PreGeocodeServiceOverride = s21Geocoder
+    };
+    var job21 = q21.EnqueueNewJob(
+        s21In, s21Out, "4k60_10bit_mp4", "auto",
+        photoDurationSeconds: 1.25,
+        customMaxPartDurationSec: 6.0,
+        cleanCacheOnComplete: true,
+        pauseAfterEachPart: false,
+        directMergeWhenRamFull: true);
+
+    var swE2e21 = Stopwatch.StartNew();
+    q21.StartOrResumeQueue();
+    await q21.WaitForIdleAsync();
+    swE2e21.Stop();
+
+    geoServerCts.Cancel();
+    geoListener.Stop();
+    try { await geoServerTask; } catch { }
+
+    Assert(job21.Status == JobStatus.Completed && job21.CompletedItems == 11 && job21.FailedItems == 0,
+        $"21E 整合端到端任務失敗: Status={job21.Status}, Completed={job21.CompletedItems}, Failed={job21.FailedItems}, Err={job21.LastError}");
+    Assert(job21.Parts.Count >= 2, $"21E 設定 6.0s 單 Part 應切出至少 2 Parts 以驗證非阻塞重疊滾動合併，實際 {job21.Parts.Count}");
+    Assert(q21.TotalPureCSharpMuxCount >= 10,
+        $"21B/21D 6 張照片 + 4 支錄音皆應走純 C# PureFmp4Muxer 零子程序封裝 (預期 >= 10)，實際 {q21.TotalPureCSharpMuxCount}");
+    Assert(MediaRichMetadataService.FfprobeCacheHitCount >= 5,
+        $"21E 1 支影片 + 4 支錄音於成卷產 SRT 時應命中掃描階段 FFprobe 記憶體快取 (預期 >= 5)，實際 {MediaRichMetadataService.FfprobeCacheHitCount}");
+    Assert(preGeoHits >= 2,
+        $"21E 背景 GPS 預查詢任務應在編碼期間預先查詢 2 個不同 GPS 格點並快取，實際查詢次數={preGeoHits}");
+
+    bool foundBt601TagInSrt = false;
+    foreach (PartResult pr in job21.Parts)
+    {
+        AssertMp4MoovBeforeMdat(pr.VideoOutputPath);
+        await VerifyVideoStreamDualDecodeAsync(pr.VideoOutputPath, 3840, 2160, "aac");
+        Assert(File.Exists(pr.SrtSubtitlePath), $"21E Part {pr.PartNumber} 缺少 SRT");
+        string pSrt = File.ReadAllText(pr.SrtSubtitlePath, Encoding.UTF8);
+        if (pSrt.Contains("BT601_Cache_Tag_Check", StringComparison.Ordinal))
+            foundBt601TagInSrt = true;
+    }
+    Assert(foundBt601TagInSrt, "21E FFprobe 掃描快取命中後 SRT 必須完整保留影片 comment=BT601_Cache_Tag_Check 標籤！");
+
+    Console.WriteLine($"  -> 21B/21D-2/21E 端到端全速管線 100% 通過（11 筆混合素材 4K60 10-bit 耗時 {swE2e21.Elapsed.TotalSeconds:F1}s｜純 C# 零子程序封裝 {q21.TotalPureCSharpMuxCount} 次｜FFprobe 快取命中 {MediaRichMetadataService.FfprobeCacheHitCount} 次｜背景 GPS 預熱 {preGeoHits} 次｜重疊合併 {job21.Parts.Count} Parts 全部雙解碼 0 錯誤）！");
 
     if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
     if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);

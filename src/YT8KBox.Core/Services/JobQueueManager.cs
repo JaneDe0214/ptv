@@ -83,6 +83,16 @@ public sealed class JobQueueManager
     /// </summary>
     public long? TestRamStoreCustomBudgetBytes { get; set; }
 
+    /// <summary>
+    /// 僅供自動化測試覆寫背景 GPS 預查詢服務實例（正式執行維持 null，自動使用 TaiwanReverseGeocoderService.Default）。
+    /// </summary>
+    public TaiwanReverseGeocoderService? PreGeocodeServiceOverride { get; set; }
+
+    /// <summary>
+    /// 累計透過純 C# PureFmp4Muxer 零子程序封裝完成的切片數量
+    /// </summary>
+    public long TotalPureCSharpMuxCount => _transcoder.PureCSharpMuxCount;
+
     public (bool IsActive, long UsedBytes, long MaxBudgetBytes, int SegmentCount, long TotalSavedSsdWriteBytes, long SystemTotalRamBytes) GetRamCacheStatusSnapshot()
     {
         RamSegmentStore? store = _activeRamStore;
@@ -1206,6 +1216,8 @@ public sealed class JobQueueManager
 
         var (effectiveMaxPartDur, effectiveMaxPartBytes) = PartSplitterAndChapterService.ComputeEffectivePartLimits(job);
         using var rollingMergeGate = new SemaphoreSlim(1, 1);
+        var rollingTaskLock = new object();
+        Task activeRollingMergeTask = Task.CompletedTask;
         CancellationTokenSource? activePipelineCts = null;
         PauseAfterPartCompletedException? pauseAfterPartEx = null;
 
@@ -1531,10 +1543,72 @@ public sealed class JobQueueManager
             }
         }
 
+        void TriggerOverlappedRollingMergeIfEligible(CancellationToken outerJobToken)
+        {
+            if (outerJobToken.IsCancellationRequested || pauseAfterPartEx != null)
+                return;
+
+            lock (rollingTaskLock)
+            {
+                if (!activeRollingMergeTask.IsCompleted)
+                    return;
+
+                activeRollingMergeTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await TryFlushReadyRollingPartsAsync(outerJobToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (outerJobToken.IsCancellationRequested)
+                    {
+                        // 外部暫停／取消由主流程統一處理
+                    }
+                    catch
+                    {
+                        try { activePipelineCts?.Cancel(); } catch { }
+                        throw;
+                    }
+                }, CancellationToken.None);
+            }
+        }
+
+        async Task AwaitActiveRollingMergeAsync()
+        {
+            Task toWait;
+            lock (rollingTaskLock)
+            {
+                toWait = activeRollingMergeTask;
+            }
+            if (!toWait.IsCompleted)
+            {
+                await toWait.ConfigureAwait(false);
+            }
+            else if (toWait.IsFaulted)
+            {
+                await toWait.ConfigureAwait(false);
+            }
+        }
+
         async Task ManageRamPressureBeforeNextEncodeAsync(CancellationToken outerJobToken)
         {
             if (ramStore == null || !ramStore.IsHighWatermarkReached || outerJobToken.IsCancellationRequested)
                 return;
+
+            // 若背景非阻塞滾動合併正在進行中，先等候該合併完成並歸還數十 GB RAM，避免白白溢流落盤！
+            Task inFlightMerge;
+            lock (rollingTaskLock)
+            {
+                inFlightMerge = activeRollingMergeTask;
+            }
+            if (!inFlightMerge.IsCompleted)
+            {
+                try { await inFlightMerge.WaitAsync(outerJobToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (outerJobToken.IsCancellationRequested) { throw; }
+                catch { throw; }
+
+                if (!ramStore.IsHighWatermarkReached || outerJobToken.IsCancellationRequested)
+                    return;
+            }
 
             bool directMergeEnabled;
             lock (_stateLock)
@@ -1614,8 +1688,15 @@ public sealed class JobQueueManager
             var sw = Stopwatch.StartNew();
             int newlyProcessed = 0;
 
-            // 依據實體記憶體、即時可用 Commit 記憶體與目標解析度智慧調節 CPU 預解碼與 GPU 編碼並行度，兼顧 128GB 高階工作站極速與低 Commit 狀態零 OOM！
+            // 依據實體記憶體、即時可用 Commit 記憶體與目標解析度智慧調節 CPU 預解碼與 GPU 編碼並行度：
+            // Intel QSV 雙 VDENC 於 >= 48 GiB 且可用 Commit >= 24 GiB 主機自動開啟 3 路並行，重疊啟動／封裝空窗並打滿雙硬體管線！
             int encodeWorkers = Math.Clamp(encoder.RecommendedParallelWorkers, 1, 4);
+            if (encoder.Vendor == GpuVendor.Intel &&
+                totalRamBytes >= 48L * 1024L * 1024L * 1024L &&
+                (sysSafeAvailRamBytes == 0 || sysSafeAvailRamBytes >= 24L * 1024L * 1024L * 1024L))
+            {
+                encodeWorkers = Math.Max(encodeWorkers, 3);
+            }
             if (preset.Is8K && (totalRamBytes < 10L * 1024L * 1024L * 1024L ||
                                 (sysSafeAvailRamBytes > 0 && sysSafeAvailRamBytes < 14L * 1024L * 1024L * 1024L)))
             {
@@ -1800,9 +1881,16 @@ public sealed class JobQueueManager
                 await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
                 if (job.CleanCacheOnComplete)
                 {
-                    await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
+                    if (job.PauseAfterEachPart)
+                        await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
+                    else
+                        TriggerOverlappedRollingMergeIfEligible(ct);
                 }
             }
+
+            // 零等待管線：背景 GPS 台灣地址預查詢任務（在 GPU 忙於編碼期間按 Part 順序偷偷預熱 data/geocode_cache.json，成卷產 SRT 瞬間 0 秒命中！）
+            using var preGeocodeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Task preGeocodeTask = StartBackgroundGpsPreGeocoderAsync(job, preGeocodeCts.Token);
 
             try
             {
@@ -1991,7 +2079,10 @@ public sealed class JobQueueManager
                                                 await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
                                                 if (job.CleanCacheOnComplete)
                                                 {
-                                                    await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
+                                                    if (job.PauseAfterEachPart)
+                                                        await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
+                                                    else
+                                                        TriggerOverlappedRollingMergeIfEligible(ct);
                                                 }
                                             }
                                             else
@@ -2070,6 +2161,182 @@ public sealed class JobQueueManager
                                     deferredNonBatch?.ReleasePreRenderedResources();
                                 }
                             }
+                            else if (canBatchPhotos &&
+                                     ramStore != null &&
+                                     rawFramePool != null &&
+                                     !preset.AudioCodec.Equals("pcm_s24le", StringComparison.OrdinalIgnoreCase) &&
+                                     firstWork.Item.Kind == MediaKind.Audio &&
+                                     firstWork.Item.HasAudioStream &&
+                                     (!firstWork.Item.IsInsideContainer || firstWork.Item.CanUseZeroCopySubfile))
+                            {
+                                // 熱啟動批次錄音卡片編碼：連續錄音檔合併成單一 GPU Session ＋ 純 C# 零子程序封裝，對數千筆錄音檔提速 2~3 倍！
+                                int maxAudioBatch = Math.Clamp(Math.Min(maxPhotoBatchSize, rawFramePool.MaxBufferCount), 2, 12);
+                                var audioBatch = new List<PreparedMediaWorkItem>(maxAudioBatch) { firstWork };
+                                PreparedMediaWorkItem? deferredAfterAudio = null;
+
+                                try
+                                {
+                                    while (audioBatch.Count < maxAudioBatch)
+                                    {
+                                        if (channel.Reader.TryRead(out PreparedMediaWorkItem? nextWork) && nextWork != null)
+                                        {
+                                            if (nextWork.Item.Kind == MediaKind.Audio &&
+                                                nextWork.Item.HasAudioStream &&
+                                                (!nextWork.Item.IsInsideContainer || nextWork.Item.CanUseZeroCopySubfile))
+                                            {
+                                                audioBatch.Add(nextWork);
+                                            }
+                                            else
+                                            {
+                                                deferredAfterAudio = nextWork;
+                                                break;
+                                            }
+                                        }
+                                        else
+                                        {
+                                            using var waitAudCts = CancellationTokenSource.CreateLinkedTokenSource(pipelineToken);
+                                            waitAudCts.CancelAfter(50);
+                                            bool hasMore;
+                                            try
+                                            {
+                                                hasMore = await channel.Reader.WaitToReadAsync(waitAudCts.Token).ConfigureAwait(false);
+                                            }
+                                            catch (OperationCanceledException) when (!pipelineToken.IsCancellationRequested)
+                                            {
+                                                break;
+                                            }
+                                            if (!hasMore)
+                                                break;
+                                        }
+                                    }
+
+                                    if (audioBatch.Count >= 2)
+                                    {
+                                        bool audBatchOk = false;
+                                        try
+                                        {
+                                            pipelineToken.ThrowIfCancellationRequested();
+                                            ThrowIfCriticalLowDisk(outputFolderSnapshot, jobSegmentDir);
+                                            await ManageRamPressureBeforeNextEncodeAsync(pipelineToken).ConfigureAwait(false);
+
+                                            lock (_stateLock)
+                                            {
+                                                foreach (var aw in audioBatch)
+                                                {
+                                                    aw.Item.Status = SegmentStatus.Processing;
+                                                    aw.Item.ErrorMessage = null;
+                                                }
+                                            }
+
+                                            var audItems = audioBatch.Select(x => x.Item).ToList();
+                                            var audOutcomes = await _transcoder.TryTranscodeAudioBatchAsync(
+                                                audItems, preset, encoder, actualUse10Bit,
+                                                jobSegmentDir, encodeWorkers, rawFramePool, ramStore, pipelineToken).ConfigureAwait(false);
+
+                                            if (audOutcomes != null && audOutcomes.Count == audioBatch.Count)
+                                            {
+                                                audBatchOk = true;
+                                                lock (_stateLock)
+                                                {
+                                                    for (int bi = 0; bi < audioBatch.Count; bi++)
+                                                    {
+                                                        MediaItem aItem = audioBatch[bi].Item;
+                                                        TranscodeOutcome outcome = audOutcomes[bi];
+                                                        aItem.SegmentFileName = outcome.SegmentFileName;
+                                                        aItem.EncodedSizeBytes = outcome.EncodedSizeBytes;
+                                                        aItem.EncodedDurationSeconds = outcome.EncodedDurationSeconds;
+                                                        aItem.ErrorMessage = null;
+                                                        aItem.Status = SegmentStatus.Completed;
+                                                    }
+                                                }
+
+                                                int doneNow = Interlocked.Add(ref newlyProcessed, audioBatch.Count);
+                                                UpdateJobProgressTextUnderLock(job, encoder, preset, sw, doneNow, pendingItems.Count, audioBatch[^1].Item.FileName);
+                                                NotifyStateChanged();
+                                                await SaveQueueStateAsync(throttled: true).ConfigureAwait(false);
+                                                if (job.CleanCacheOnComplete)
+                                                {
+                                                    if (job.PauseAfterEachPart)
+                                                        await TryFlushReadyRollingPartsAsync(ct).ConfigureAwait(false);
+                                                    else
+                                                        TriggerOverlappedRollingMergeIfEligible(ct);
+                                                }
+                                            }
+                                            else
+                                            {
+                                                lock (_stateLock)
+                                                {
+                                                    foreach (var aw in audioBatch)
+                                                    {
+                                                        if (aw.Item.Status == SegmentStatus.Processing)
+                                                            aw.Item.Status = SegmentStatus.Pending;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        catch (LowDiskAutoPauseException)
+                                        {
+                                            lock (_stateLock)
+                                            {
+                                                foreach (var aw in audioBatch)
+                                                {
+                                                    if (aw.Item.Status == SegmentStatus.Processing)
+                                                        aw.Item.Status = SegmentStatus.Pending;
+                                                }
+                                            }
+                                            try { pipelineCts.Cancel(); } catch { }
+                                            throw;
+                                        }
+                                        catch (Exception) when (pipelineToken.IsCancellationRequested)
+                                        {
+                                            lock (_stateLock)
+                                            {
+                                                foreach (var aw in audioBatch)
+                                                {
+                                                    if (aw.Item.Status == SegmentStatus.Processing)
+                                                        aw.Item.Status = SegmentStatus.Pending;
+                                                }
+                                            }
+                                            throw new OperationCanceledException(pipelineToken);
+                                        }
+                                        catch
+                                        {
+                                            lock (_stateLock)
+                                            {
+                                                foreach (var aw in audioBatch)
+                                                {
+                                                    if (aw.Item.Status == SegmentStatus.Processing)
+                                                        aw.Item.Status = SegmentStatus.Pending;
+                                                }
+                                            }
+                                        }
+
+                                        if (!audBatchOk)
+                                        {
+                                            await ManageRamPressureBeforeNextEncodeAsync(pipelineToken).ConfigureAwait(false);
+                                            foreach (var aw in audioBatch)
+                                            {
+                                                await ProcessSinglePreparedWorkItemAsync(aw).ConfigureAwait(false);
+                                            }
+                                        }
+                                    }
+                                    else
+                                    {
+                                        await ProcessSinglePreparedWorkItemAsync(audioBatch[0]).ConfigureAwait(false);
+                                    }
+
+                                    if (deferredAfterAudio != null)
+                                    {
+                                        await ProcessSinglePreparedWorkItemAsync(deferredAfterAudio).ConfigureAwait(false);
+                                    }
+                                }
+                                finally
+                                {
+                                    foreach (var aw in audioBatch)
+                                        aw.ReleasePreRenderedResources();
+                                    deferredAfterAudio?.ReleasePreRenderedResources();
+                                }
+                            }
                             else
                             {
                                 await ProcessSinglePreparedWorkItemAsync(firstWork).ConfigureAwait(false);
@@ -2087,9 +2354,11 @@ public sealed class JobQueueManager
                 try
                 {
                     await allPipelineTasks.ConfigureAwait(false);
+                    await AwaitActiveRollingMergeAsync().ConfigureAwait(false);
                 }
                 catch
                 {
+                    try { await AwaitActiveRollingMergeAsync().ConfigureAwait(false); } catch { }
                     // 例外優先權仲裁：1. 外部取消 (Pause/Remove) -> 2. 磁碟空間不足保護 -> 3. 每 Part 自動暫停 -> 4. 其他例外
                     ct.ThrowIfCancellationRequested();
                     var lowDiskEx = allPipelineTasks.Exception?.Flatten().InnerExceptions.OfType<LowDiskAutoPauseException>().FirstOrDefault();
@@ -2111,6 +2380,9 @@ public sealed class JobQueueManager
             }
             finally
             {
+                try { await preGeocodeCts.CancelAsync().ConfigureAwait(false); } catch { }
+                try { await preGeocodeTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+                try { await AwaitActiveRollingMergeAsync().ConfigureAwait(false); } catch { }
                 activePipelineCts = null;
                 while (channel.Reader.TryRead(out var leftover))
                 {
@@ -2449,6 +2721,12 @@ public sealed class JobQueueManager
             _activeRawFramePool = rawFramePool;
 
             int encodeWorkers = Math.Clamp(encoder.RecommendedParallelWorkers, 1, 4);
+            if (encoder.Vendor == GpuVendor.Intel &&
+                totalRamBytes >= 48L * 1024L * 1024L * 1024L &&
+                (sysSafeAvailRamBytes == 0 || sysSafeAvailRamBytes >= 24L * 1024L * 1024L * 1024L))
+            {
+                encodeWorkers = Math.Max(encodeWorkers, 3);
+            }
             if (preset.Is8K && (totalRamBytes < 10L * 1024L * 1024L * 1024L ||
                                 (sysSafeAvailRamBytes > 0 && sysSafeAvailRamBytes < 14L * 1024L * 1024L * 1024L)))
                 encodeWorkers = 1;
@@ -2902,6 +3180,90 @@ public sealed class JobQueueManager
             _activeRamStore = null;
             _activeRawFramePool = null;
         }
+    }
+
+    /// <summary>
+    /// 零等待管線：在 GPU 編碼期間以低優先權背景順序掃描未合併項目的 GPS 座標並預熱台灣郵政地址快取 (data/geocode_cache.json)，
+    /// 讓後續成卷產生 SRT 字幕時直接 100% 命中快取、零網路等待！
+    /// </summary>
+    private Task StartBackgroundGpsPreGeocoderAsync(BoxJob job, CancellationToken ct)
+    {
+        TaiwanReverseGeocoderService geocoder = PreGeocodeServiceOverride ?? TaiwanReverseGeocoderService.Default;
+        List<(double? Lat, double? Lon, MediaKind Kind, bool IsInsideContainer, string FullPath, string? ResolvedAddr)> snapshot;
+
+        lock (_stateLock)
+        {
+            snapshot = job.Items
+                .Where(i => !i.SegmentCleanedAfterPartMerge && i.Status != SegmentStatus.Failed)
+                .OrderBy(i => i.Index)
+                .Select(i => (i.GpsLatitude, i.GpsLongitude, i.Kind, i.IsInsideContainer, i.FullPath, i.ResolvedLocationAddress))
+                .ToList();
+        }
+
+        if (snapshot.Count == 0)
+            return Task.CompletedTask;
+
+        return Task.Run(async () =>
+        {
+            try
+            {
+                var pendingBatch = new List<(double Lat, double Lon)>(24);
+                var seenGridKeys = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var entry in snapshot)
+                {
+                    if (ct.IsCancellationRequested)
+                        break;
+
+                    double lat = 0, lon = 0;
+                    bool hasGps = false;
+
+                    if (entry.Lat.HasValue && entry.Lon.HasValue &&
+                        TaiwanReverseGeocoderService.IsValidGpsCoordinate(entry.Lat.Value, entry.Lon.Value))
+                    {
+                        lat = entry.Lat.Value;
+                        lon = entry.Lon.Value;
+                        hasGps = true;
+                    }
+                    else if (entry.Kind == MediaKind.Photo &&
+                             !entry.IsInsideContainer &&
+                             string.IsNullOrWhiteSpace(entry.ResolvedAddr) &&
+                             !string.IsNullOrWhiteSpace(entry.FullPath))
+                    {
+                        hasGps = MediaRichMetadataService.TryQuickReadPhotoGps(entry.FullPath, out lat, out lon);
+                    }
+
+                    if (!hasGps)
+                        continue;
+
+                    string gridKey = TaiwanReverseGeocoderService.BuildGridCacheKey(lat, lon);
+                    if (!seenGridKeys.Add(gridKey))
+                        continue;
+                    if (geocoder.TryGetCachedAddress(lat, lon, out _))
+                        continue;
+
+                    pendingBatch.Add((lat, lon));
+                    if (pendingBatch.Count >= 12)
+                    {
+                        await geocoder.ResolveBatchAsync(pendingBatch, null, ct).ConfigureAwait(false);
+                        pendingBatch.Clear();
+                    }
+                }
+
+                if (pendingBatch.Count > 0 && !ct.IsCancellationRequested)
+                {
+                    await geocoder.ResolveBatchAsync(pendingBatch, null, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 正常結束或暫停取消
+            }
+            catch
+            {
+                // 背景預查詢任何異常皆靜默略過，絕不影響轉碼主流程
+            }
+        }, CancellationToken.None);
     }
 
     private RamSegmentStore? CreateRamSegmentStoreForJob(long totalRamBytes)

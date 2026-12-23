@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -83,6 +84,47 @@ public sealed class MediaRichMetadata
         if (lModel.StartsWith(lMake, StringComparison.OrdinalIgnoreCase))
             return lModel;
         return $"{lMake} {lModel}";
+    }
+
+    /// <summary>
+    /// 精簡核心曝光參數（光圈、快門、ISO、焦距）：顯示於 SRT 第 1 列重點摘要，一目了然
+    /// </summary>
+    public string BuildHeadlineExposureSummary()
+    {
+        var parts = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(FNumber)) parts.Add(FNumber);
+        if (!string.IsNullOrWhiteSpace(ExposureTime)) parts.Add(ExposureTime);
+        if (!string.IsNullOrWhiteSpace(IsoSpeed)) parts.Add(IsoSpeed);
+        if (!string.IsNullOrWhiteSpace(FocalLength))
+        {
+            if (!string.IsNullOrWhiteSpace(FocalLength35mm) &&
+                !string.Equals(FocalLength, FocalLength35mm, StringComparison.OrdinalIgnoreCase))
+            {
+                parts.Add($"{FocalLength}(等效{FocalLength35mm})");
+            }
+            else
+            {
+                parts.Add(FocalLength);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(FocalLength35mm))
+        {
+            parts.Add($"等效{FocalLength35mm}");
+        }
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>
+    /// 次要拍攝參數（曝光補償、白平衡、閃光燈、測光模式）：置於 SRT 規格詳情列，避免擠占前排重要資訊
+    /// </summary>
+    public string BuildSecondaryExposureSummary()
+    {
+        var parts = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(ExposureBias)) parts.Add(ExposureBias);
+        if (!string.IsNullOrWhiteSpace(WhiteBalance)) parts.Add(WhiteBalance);
+        if (!string.IsNullOrWhiteSpace(Flash)) parts.Add(Flash);
+        if (!string.IsNullOrWhiteSpace(MeteringMode)) parts.Add(MeteringMode);
+        return string.Join(" ｜ ", parts);
     }
 
     public string BuildCompactExposureSummary()
@@ -201,6 +243,42 @@ public static partial class MediaRichMetadataService
     };
 
     /// <summary>
+    /// 供背景 GPS 預查詢管線在轉碼期間快速讀取單張照片之 EXIF GPS 座標（僅掃描標頭，不展開像素，耗時 <1ms）
+    /// </summary>
+    public static bool TryQuickReadPhotoGps(string fullPath, out double latitude, out double longitude)
+    {
+        latitude = 0;
+        longitude = 0;
+        if (string.IsNullOrWhiteSpace(fullPath))
+            return false;
+
+        try
+        {
+            string path = PortableEnvironment.TryRelocatePortablePath(fullPath, isDirectory: false);
+            if (!File.Exists(PortableEnvironment.ToExtendedSyntaxPath(path)))
+                return false;
+
+            using var fs = PortableEnvironment.OpenExtendedFileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var directories = ImageMetadataReader.ReadMetadata(fs);
+            var gpsDir = directories.OfType<GpsDirectory>().FirstOrDefault();
+            if (gpsDir != null &&
+                gpsDir.TryGetGeoLocation(out GeoLocation geo) &&
+                TaiwanReverseGeocoderService.IsValidGpsCoordinate(geo.Latitude, geo.Longitude))
+            {
+                latitude = geo.Latitude;
+                longitude = geo.Longitude;
+                return true;
+            }
+        }
+        catch
+        {
+            // 忽略損壞或不支援之標頭
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// 供 MediaScannerService 在掃描階段直接從已讀出的 MetadataExtractor 目錄快速提取 GPS 與相機精簡資訊（零額外磁碟 I/O！）
     /// </summary>
     public static void PopulateLightFieldsFromExifDirectories(
@@ -217,21 +295,85 @@ public static partial class MediaRichMetadataService
         CopyLightFieldsToMediaItem(item, rich);
     }
 
+    // 掃描階段 FFprobe 完整標籤記憶體快取（避免成卷生成 SRT 時對數千支影片／錄音重複啟動 ffprobe.exe！）
+    private const int MaxFfprobeCacheEntries = 15_000;
+    private static readonly ConcurrentDictionary<string, MediaRichMetadata> FfprobeFullMetadataCache = new(StringComparer.OrdinalIgnoreCase);
+    private static long _ffprobeCacheHitCount;
+
+    public static long FfprobeCacheHitCount => Interlocked.Read(ref _ffprobeCacheHitCount);
+
+    public static void ClearFfprobeMetadataCache()
+    {
+        FfprobeFullMetadataCache.Clear();
+        Interlocked.Exchange(ref _ffprobeCacheHitCount, 0);
+    }
+
+    private static string BuildFfprobeCacheKey(MediaItem item, DateTime? fileModifiedTime)
+    {
+        long mtimeTicks = fileModifiedTime?.Ticks ?? 0L;
+        if (item.IsInsideContainer)
+        {
+            return $"ISO|{item.ContainerSourcePath}|{item.ContainerEntryOffset}|{item.ContainerEntryLength}";
+        }
+        return $"{item.FullPath}|{item.SourceFileSizeBytes}|{mtimeTicks}";
+    }
+
+    private static void CopyRichFieldsInto(MediaRichMetadata source, MediaRichMetadata target)
+    {
+        target.CaptureUtcOffset ??= source.CaptureUtcOffset;
+        if (!target.HasGps && source.HasGps)
+        {
+            target.GpsLatitude = source.GpsLatitude;
+            target.GpsLongitude = source.GpsLongitude;
+        }
+        target.GpsAltitudeMeters ??= source.GpsAltitudeMeters;
+        target.GpsImgDirectionDegrees ??= source.GpsImgDirectionDegrees;
+        target.GpsImgDirectionRef ??= source.GpsImgDirectionRef;
+        target.GpsSpeedText ??= source.GpsSpeedText;
+        target.GpsTimestampUtc ??= source.GpsTimestampUtc;
+        target.EmbeddedLocationText ??= source.EmbeddedLocationText;
+        target.CameraMake ??= source.CameraMake;
+        target.CameraModel ??= source.CameraModel;
+        target.LensMake ??= source.LensMake;
+        target.LensModel ??= source.LensModel;
+        target.Software ??= source.Software;
+        target.FormatLongName ??= source.FormatLongName;
+        if (target.BitrateBps <= 0 && source.BitrateBps > 0)
+            target.BitrateBps = source.BitrateBps;
+
+        if (source.ExtraTags.Count > 0)
+        {
+            var seen = new HashSet<string>(target.ExtraTags.Select(kv => kv.Key), StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in source.ExtraTags)
+            {
+                if (seen.Add(kv.Key))
+                    target.ExtraTags.Add(kv);
+            }
+        }
+    }
+
     /// <summary>
-    /// 供 MediaScannerService 在掃描階段直接從已執行的 FFprobe JSON 提取影片／錄音 GPS (ISO 6709)、器材與碼率（零額外行程啟動！）
+    /// 供 MediaScannerService 在掃描階段直接從已執行的 FFprobe JSON 提取影片／錄音 GPS (ISO 6709)、器材、碼率與完整標籤並存入記憶體快取（成卷生成 SRT 時零重複啟動 ffprobe.exe！）
     /// </summary>
     public static void PopulateLightFieldsFromFfprobeRoot(
         MediaItem item,
         JsonElement ffprobeRoot,
-        TimeSpan? explicitOffset)
+        TimeSpan? explicitOffset,
+        DateTime? fileModifiedTime = null)
     {
         var rich = new MediaRichMetadata();
-        ExtractFromFfprobeJson(ffprobeRoot, rich, collectAllExtraTags: false);
+        ExtractFromFfprobeJson(ffprobeRoot, rich, collectAllExtraTags: true);
         if (explicitOffset.HasValue)
         {
             rich.CaptureUtcOffset = FormatUtcOffset(explicitOffset.Value);
         }
         CopyLightFieldsToMediaItem(item, rich);
+
+        if (FfprobeFullMetadataCache.Count < MaxFfprobeCacheEntries)
+        {
+            string key = BuildFfprobeCacheKey(item, fileModifiedTime);
+            FfprobeFullMetadataCache[key] = rich;
+        }
     }
 
     /// <summary>
@@ -825,44 +967,60 @@ public static partial class MediaRichMetadataService
 
     private static async Task ExtractFullVideoOrAudioMetadataAsync(MediaItem item, MediaRichMetadata rich, CancellationToken ct)
     {
-        bool canDirectFfprobe = !item.IsInsideContainer || item.CanUseZeroCopySubfile;
-        if (canDirectFfprobe && File.Exists(PortableEnvironment.FfprobePath))
+        // 第一道極速路徑：命中掃描階段快取之完整 FFprobe 標籤（0ms、0 子程序啟動！）
+        string cacheKey = BuildFfprobeCacheKey(item, rich.FileModifiedTime);
+        if (FfprobeFullMetadataCache.TryGetValue(cacheKey, out MediaRichMetadata? cachedRich))
         {
-            string targetPath = item.IsInsideContainer
-                ? PortableEnvironment.TryRelocatePortablePath(item.ContainerSourcePath, isDirectory: false)
-                : PortableEnvironment.TryRelocatePortablePath(item.FullPath, isDirectory: false);
-
-            if (!string.IsNullOrWhiteSpace(targetPath) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(targetPath)))
+            Interlocked.Increment(ref _ffprobeCacheHitCount);
+            CopyRichFieldsInto(cachedRich, rich);
+        }
+        else
+        {
+            bool canDirectFfprobe = !item.IsInsideContainer || item.CanUseZeroCopySubfile;
+            if (canDirectFfprobe && File.Exists(PortableEnvironment.FfprobePath))
             {
-                var args = new List<string> { "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams" };
-                if (item.CanUseZeroCopySubfile)
-                {
-                    long endOffset = item.ContainerEntryOffset + item.ContainerEntryLength;
-                    args.AddRange([
-                        "-start", item.ContainerEntryOffset.ToString(CultureInfo.InvariantCulture),
-                        "-end", endOffset.ToString(CultureInfo.InvariantCulture),
-                        "-i", $"subfile:{PortableEnvironment.ToFfmpegFileUrl(targetPath)}"
-                    ]);
-                }
-                else
-                {
-                    args.AddRange(["-i", PortableEnvironment.ToFfmpegFileUrl(targetPath)]);
-                }
+                string targetPath = item.IsInsideContainer
+                    ? PortableEnvironment.TryRelocatePortablePath(item.ContainerSourcePath, isDirectory: false)
+                    : PortableEnvironment.TryRelocatePortablePath(item.FullPath, isDirectory: false);
 
-                try
+                if (!string.IsNullOrWhiteSpace(targetPath) && File.Exists(PortableEnvironment.ToExtendedSyntaxPath(targetPath)))
                 {
-                    var res = await ProcessRunner.RunAsync(PortableEnvironment.FfprobePath, args, ct, timeoutMs: 12000).ConfigureAwait(false);
-                    if (res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.StandardOutput))
+                    var args = new List<string> { "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams" };
+                    if (item.CanUseZeroCopySubfile)
                     {
-                        using JsonDocument doc = JsonDocument.Parse(res.StandardOutput);
-                        ExtractFromFfprobeJson(doc.RootElement, rich, collectAllExtraTags: true);
+                        long endOffset = item.ContainerEntryOffset + item.ContainerEntryLength;
+                        args.AddRange([
+                            "-start", item.ContainerEntryOffset.ToString(CultureInfo.InvariantCulture),
+                            "-end", endOffset.ToString(CultureInfo.InvariantCulture),
+                            "-i", $"subfile:{PortableEnvironment.ToFfmpegFileUrl(targetPath)}"
+                        ]);
                     }
+                    else
+                    {
+                        args.AddRange(["-i", PortableEnvironment.ToFfmpegFileUrl(targetPath)]);
+                    }
+
+                    try
+                    {
+                        var res = await ProcessRunner.RunAsync(PortableEnvironment.FfprobePath, args, ct, timeoutMs: 12000).ConfigureAwait(false);
+                        if (res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.StandardOutput))
+                        {
+                            using JsonDocument doc = JsonDocument.Parse(res.StandardOutput);
+                            var parsed = new MediaRichMetadata();
+                            ExtractFromFfprobeJson(doc.RootElement, parsed, collectAllExtraTags: true);
+                            CopyRichFieldsInto(parsed, rich);
+                            if (FfprobeFullMetadataCache.Count < MaxFfprobeCacheEntries)
+                            {
+                                FfprobeFullMetadataCache[cacheKey] = parsed;
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch { }
                 }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch { }
             }
         }
 
