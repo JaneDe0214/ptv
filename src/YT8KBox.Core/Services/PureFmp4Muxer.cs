@@ -118,7 +118,7 @@ public static class PureFmp4Muxer
                 }
             }
 
-            if (!moovBox.HasValue || moofMdatPairs.Count == 0 || moovBox.Value.Size > 2 * 1024 * 1024)
+            if (!moovBox.HasValue || moofMdatPairs.Count == 0 || pendingMoof.HasValue || moovBox.Value.Size > 2 * 1024 * 1024)
                 return null;
 
             byte[] moovBytes = ReadBlobSliceToArray(audioBlob, moovBox.Value.Offset, (int)moovBox.Value.Size);
@@ -1336,6 +1336,9 @@ public static class PureFmp4Muxer
             }
             else if (sz32 == 0)
             {
+                // 合法 ISO-BMFF 僅允許最後一個 mdat 為 size=0；若 moof.size=0 代表非尋址 pipe 寫入表頭失敗，立即拒收！
+                if (boxType == BoxMoof)
+                    return [];
                 boxSize = total - pos;
             }
             else

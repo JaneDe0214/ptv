@@ -2676,6 +2676,13 @@ public sealed class SegmentTranscoderService
             string muxFmt = preset.ContainerExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase) ? "mov" : "mp4";
             args.AddRange([
                 "-movflags", "+frag_keyframe+delay_moov+default_base_moof",
+                // 關鍵修正：純音訊 (-vn) 串流無視訊關鍵幀，+frag_keyframe 永遠不會中途切分片段；
+                // 當錄音／歌曲超過約 174 秒時，單一 moof 會超過 FFmpeg 內部 32 KiB AVIO 寫入緩衝，
+                // 導致非尋址 pipe:1 無法回寫 moof/traf/trun 長度與 data_offset（殘留 size=0 與 -8 Bytes 偏移），
+                // 使整首 MP4 AAC 解碼失敗變無聲、MOV PCM 錯位成爆音雜訊！
+                // 顯式限制 -frag_duration 2000000 (2 秒) 可確保任何 12 小時超長錄音之每段 moof 皆維持 ~476 Bytes (<< 32 KiB)，
+                // 且因 2.0s 嚴格大於照片/卡片 Micro-GOP (0.1s/1.0s)，對批次 GPU 切分零影響！
+                "-frag_duration", "2000000",
                 "-f", muxFmt,
                 "pipe:1"
             ]);

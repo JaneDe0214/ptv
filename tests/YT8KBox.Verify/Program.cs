@@ -3343,6 +3343,199 @@ static async Task RunStage21SpeedEnginesAndPrioritySrtTestAsync(string workRoot,
         Console.WriteLine("  -> 21F FFmpeg 8.0 色彩協商防退化驗證通過：vpp_qsv 全程 Video Memory Zero-Copy，照片與影片皆 0 次 auto_scale_0 / swscaler RGB 轉換！");
     }
 
+    // -------------------------------------------------------------------------
+    // 21G：超長聲音檔（> 174 秒 FFmpeg AVIO 32 KiB 臨界點）零無聲／零爆音端到端實機驗證
+    //      涵蓋：單筆 200 秒 MP4 AAC（PureFmp4Muxer）、批次 2×200 秒 MP4 AAC、合併成卷音量驗證、
+    //            8K60 24-bit PCM .mov 200 秒音量驗證，以及 moof.size=0 損毀防呆拒收
+    // -------------------------------------------------------------------------
+    {
+        string s21gDir = Path.Combine(s21Root, "Stage21G_LongAudio");
+        string s21gSegDir = Path.Combine(s21gDir, "segs");
+        string s21gOutDir = Path.Combine(s21gDir, "out");
+        Directory.CreateDirectory(s21gSegDir);
+        Directory.CreateDirectory(s21gOutDir);
+
+        string longToneA = Path.Combine(s21gDir, "20250602_100000_long_song_200s_A.wav");
+        string longToneB = Path.Combine(s21gDir, "20250602_100500_long_song_200s_B.wav");
+        string shortPic = Path.Combine(s21gDir, "20250602_095950_cover.jpg");
+
+        var rGenA = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-t", "200", "-i", "sine=frequency=440:sample_rate=44100",
+            "-c:a", "pcm_s16le", longToneA
+        ]);
+        Assert(rGenA.ExitCode == 0 && File.Exists(longToneA), $"21G 生成 200 秒測試音訊失敗: {rGenA.StandardError}");
+        File.Copy(longToneA, longToneB, overwrite: true);
+
+        using (var img = new MagickImage(MagickColors.MidnightBlue, 1920, 1080))
+        {
+            img.ColorSpace = ColorSpace.sRGB;
+            img.Format = MagickFormat.Jpg;
+            img.Quality = 90;
+            img.Write(shortPic);
+        }
+
+        static async Task<double> VerifyAudibleVolumeNoErrorsAsync(string mediaPath, double seekSec, double durSec, string tag)
+        {
+            var vr = await ProcessRunner.RunAsync(PortableEnvironment.FfmpegPath, [
+                "-hide_banner",
+                "-ss", seekSec.ToString("F2", System.Globalization.CultureInfo.InvariantCulture),
+                "-t", durSec.ToString("F2", System.Globalization.CultureInfo.InvariantCulture),
+                "-i", PortableEnvironment.ToFfmpegFileUrl(mediaPath),
+                "-vn", "-af", "volumedetect", "-f", "null", "-"
+            ]);
+            Assert(vr.ExitCode == 0, $"{tag} 解碼失敗 (Exit={vr.ExitCode}): {vr.StandardError}");
+            Assert(!vr.StandardError.Contains("Error submitting packet to decoder", StringComparison.OrdinalIgnoreCase) &&
+                   !vr.StandardError.Contains("Invalid data found", StringComparison.OrdinalIgnoreCase),
+                $"{tag} 偵測到 AAC 封包位移／解碼錯誤！\n{vr.StandardError}");
+            var vm = System.Text.RegularExpressions.Regex.Match(vr.StandardError, @"mean_volume:\s*(?<db>-?\d+(?:\.\d+)?)\s*dB");
+            Assert(vm.Success, $"{tag} 無法取得 mean_volume: {vr.StandardError}");
+            double meanDb = double.Parse(vm.Groups["db"].Value, System.Globalization.CultureInfo.InvariantCulture);
+            // 440Hz 標準測試正弦波約 -24.1 dB：嚴格拒絕 -91 dB 無聲與 -4.9 dB 錯位爆音雜訊！
+            Assert(meanDb >= -35.0 && meanDb <= -12.0,
+                $"{tag} 音量異常 (mean_volume={meanDb:F1} dB，預期 -35~-12 dB；若為 -91 dB 表示無聲、若為 >-10 dB 表示 PCM 錯位爆音)！");
+            return meanDb;
+        }
+
+        var preset4k = QualityPreset.GetByIdOrDefault("4k60_10bit_mp4");
+        var enc4k = hwService.SelectBestEncoder(hw, preset4k, "auto");
+        int frame4kBytes = (int)PhotoDecoderService.ComputeRawYuvFrameByteLength(preset4k.Width, preset4k.Height, enc4k.Supports10Bit ? "p010le" : "nv12");
+        using var ram21g = RamSegmentStore.CreateWithCustomBudget(2L * 1024L * 1024L * 1024L)!;
+        using var pool21g = new RawFrameMemoryPool(frame4kBytes, (long)frame4kBytes * 4);
+        var tc21g = new SegmentTranscoderService();
+
+        // 1. 單筆 200 秒錄音 (MP4 AAC + RAM Pipe + PureFmp4Muxer)
+        var itemSingle200 = new MediaItem
+        {
+            Index = 1,
+            FullPath = longToneA,
+            RelativePath = Path.GetFileName(longToneA),
+            FileName = Path.GetFileName(longToneA),
+            Kind = MediaKind.Audio,
+            HasVideoStream = false,
+            HasAudioStream = true,
+            AudioChannels = 1,
+            AudioSampleRate = 44100,
+            AudioCodec = "pcm_s16le",
+            IsDurationKnown = true,
+            SourceDurationSeconds = 200.0,
+            SegmentFileName = "seg_21g_single200.mp4"
+        };
+        var outSingle = await tc21g.TranscodeItemAsync(
+            itemSingle200, preset4k, enc4k, enc4k.Supports10Bit, 1.0, s21gSegDir, CancellationToken.None,
+            rawFrameMemoryPool: pool21g, ramStore: ram21g);
+        Assert(outSingle.StoredInRam && tc21g.PureCSharpMuxCount >= 1 && outSingle.EncodedDurationSeconds >= 199.5,
+            $"21G 單筆 200s 錄音應走純 C# PureFmp4Muxer 且時長 >= 199.5s，實際 StoredInRam={outSingle.StoredInRam}, PureMux={tc21g.PureCSharpMuxCount}, Dur={outSingle.EncodedDurationSeconds:F2}s");
+        itemSingle200.SegmentFileName = outSingle.SegmentFileName;
+        itemSingle200.EncodedSizeBytes = outSingle.EncodedSizeBytes;
+        itemSingle200.EncodedDurationSeconds = outSingle.EncodedDurationSeconds;
+        itemSingle200.Status = SegmentStatus.Completed;
+
+        string single200Disk = Path.Combine(s21gDir, "single200_check.mp4");
+        Assert(ram21g.TryLeaseSegment(outSingle.SegmentFileName, out RamBlobLease? lsSingle) && lsSingle != null, "21G 無法租借單筆 200s 切片");
+        using (lsSingle) { await lsSingle!.Blob.WriteToFileAsync(single200Disk, CancellationToken.None); }
+        double dbStart = await VerifyAudibleVolumeNoErrorsAsync(single200Disk, 5.0, 2.0, "21G-單筆200s前段");
+        double dbMid = await VerifyAudibleVolumeNoErrorsAsync(single200Disk, 100.0, 2.0, "21G-單筆200s中段");
+        double dbEnd = await VerifyAudibleVolumeNoErrorsAsync(single200Disk, 195.0, 2.0, "21G-單筆200s尾段");
+
+        // 2. 批次 2 × 200 秒錄音 (TryTranscodeAudioBatchAsync + PureFmp4Muxer)
+        var batchItem1 = new MediaItem
+        {
+            Index = 10, FullPath = longToneA, RelativePath = Path.GetFileName(longToneA), FileName = Path.GetFileName(longToneA),
+            Kind = MediaKind.Audio, HasVideoStream = false, HasAudioStream = true, AudioChannels = 1, AudioSampleRate = 44100,
+            IsDurationKnown = true, SourceDurationSeconds = 200.0, SegmentFileName = "seg_21g_batch1.mp4"
+        };
+        var batchItem2 = new MediaItem
+        {
+            Index = 11, FullPath = longToneB, RelativePath = Path.GetFileName(longToneB), FileName = Path.GetFileName(longToneB),
+            Kind = MediaKind.Audio, HasVideoStream = false, HasAudioStream = true, AudioChannels = 1, AudioSampleRate = 44100,
+            IsDurationKnown = true, SourceDurationSeconds = 200.0, SegmentFileName = "seg_21g_batch2.mp4"
+        };
+        var batchOuts = await tc21g.TryTranscodeAudioBatchAsync(
+            [batchItem1, batchItem2], preset4k, enc4k, enc4k.Supports10Bit, s21gSegDir, 2, pool21g, ram21g, CancellationToken.None);
+        Assert(batchOuts != null && batchOuts.Count == 2 && batchOuts.All(o => o.StoredInRam && o.EncodedDurationSeconds >= 199.5),
+            "21G 批次 2×200s 錄音應全部成功直存 RAM 且時長 >= 199.5s");
+        for (int bi = 0; bi < 2; bi++)
+        {
+            string bCheck = Path.Combine(s21gDir, $"batch200_{bi}.mp4");
+            Assert(ram21g.TryLeaseSegment(batchOuts![bi].SegmentFileName, out RamBlobLease? lb) && lb != null, $"21G 無法租借批次切片 {bi}");
+            using (lb) { await lb!.Blob.WriteToFileAsync(bCheck, CancellationToken.None); }
+            await VerifyAudibleVolumeNoErrorsAsync(bCheck, 185.0, 2.0, $"21G-批次200s#{bi}");
+        }
+
+        // 3. 合併成卷 (照片 1s + 200s 錄音) 實測最終輸出 .mp4 錄音區段真實有聲且 0 解碼錯誤！
+        string? sil4k = await tc21g.EnsureSharedSilentAudioAsync(preset4k, 1.0, s21gSegDir, CancellationToken.None, ram21g);
+        var itemPic = new MediaItem
+        {
+            Index = 0, FullPath = shortPic, RelativePath = Path.GetFileName(shortPic), FileName = Path.GetFileName(shortPic),
+            Kind = MediaKind.Photo, HasVideoStream = true, HasAudioStream = false, SegmentFileName = "seg_21g_pic.mp4"
+        };
+        var outPic = await tc21g.TranscodeItemAsync(
+            itemPic, preset4k, enc4k, enc4k.Supports10Bit, 1.0, s21gSegDir, CancellationToken.None,
+            sharedSilentAudioPath: sil4k, rawFrameMemoryPool: pool21g, ramStore: ram21g);
+        itemPic.SegmentFileName = outPic.SegmentFileName;
+        itemPic.EncodedSizeBytes = outPic.EncodedSizeBytes;
+        itemPic.EncodedDurationSeconds = outPic.EncodedDurationSeconds;
+        itemPic.Status = SegmentStatus.Completed;
+
+        var mergeJob = new BoxJob
+        {
+            Title = "LongAudioCheck",
+            SourceFolderPath = s21gDir,
+            OutputFolderPath = s21gOutDir,
+            QualityPresetId = preset4k.Id,
+            Items = [itemPic, itemSingle200]
+        };
+        var splitter21g = new PartSplitterAndChapterService();
+        var parts21g = await splitter21g.AssembleAllPartsAsync(mergeJob, preset4k, s21gSegDir, ct: CancellationToken.None, ramStore: ram21g);
+        Assert(parts21g.Count == 1 && File.Exists(parts21g[0].VideoOutputPath), "21G 合併成卷應產出 1 卷完整 MP4");
+        double dbMerged = await VerifyAudibleVolumeNoErrorsAsync(parts21g[0].VideoOutputPath, 150.0, 2.0, "21G-成卷後150s");
+
+        // 4. 8K60 24-bit PCM .mov 200 秒長錄音實測（杜絕錯位成 -4.9 dB 爆音雜訊！）
+        var presetMov = QualityPreset.GetByIdOrDefault("8k60_10bit_pcm_mov");
+        var encMov = hwService.SelectBestEncoder(hw, presetMov, "auto");
+        using var pool8kMov = new RawFrameMemoryPool(frame8kBytes, (long)frame8kBytes * 2);
+        var itemMov200 = new MediaItem
+        {
+            Index = 20, FullPath = longToneA, RelativePath = Path.GetFileName(longToneA), FileName = Path.GetFileName(longToneA),
+            Kind = MediaKind.Audio, HasVideoStream = false, HasAudioStream = true, AudioChannels = 1, AudioSampleRate = 44100,
+            IsDurationKnown = true, SourceDurationSeconds = 200.0, SegmentFileName = "seg_21g_mov200.mov"
+        };
+        var outMov = await tc21g.TranscodeItemAsync(
+            itemMov200, presetMov, encMov, encMov.Supports8K10Bit, 1.0, s21gSegDir, CancellationToken.None,
+            rawFrameMemoryPool: pool8kMov, ramStore: ram21g);
+        string movCheck = Path.Combine(s21gDir, "mov200_check.mov");
+        if (outMov.StoredInRam && ram21g.TryLeaseSegment(outMov.SegmentFileName, out RamBlobLease? lMov) && lMov != null)
+        {
+            using (lMov) { await lMov!.Blob.WriteToFileAsync(movCheck, CancellationToken.None); }
+        }
+        else
+        {
+            movCheck = Path.Combine(s21gSegDir, outMov.SegmentFileName);
+        }
+        double dbMov = await VerifyAudibleVolumeNoErrorsAsync(movCheck, 185.0, 2.0, "21G-8K_MOV_PCM_200s");
+
+        // 5. 防呆驗證：moof.size=0 損毀串流必須被 PureFmp4Muxer 與 RamSegmentStore 立即拒收
+        byte[] badMoofBytes = new byte[64];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(badMoofBytes.AsSpan(0, 4), 24u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(badMoofBytes.AsSpan(4, 4), 0x66747970u); // 'ftyp'
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(badMoofBytes.AsSpan(24, 4), 0u);          // size=0!
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(badMoofBytes.AsSpan(28, 4), 0x6D6F6F66u); // 'moof'
+        ChunkedRamBlob? badBlob = ram21g.TryCreateBlobDirect(badMoofBytes.Length, w => { w.Write(badMoofBytes); return true; });
+        Assert(badBlob != null, "21G 無法建立 moof.size=0 測試區塊");
+        try
+        {
+            Assert(PureFmp4Muxer.TryParseAudioFmp4(badBlob!, false, false) == null, "21G PureFmp4Muxer 必須拒收 moof.size=0 損毀切片");
+            Assert(!RamSegmentStore.TryReadIsoBmffMaxDurationSeconds(badBlob!, out _), "21G RamSegmentStore 必須拒收 moof.size=0 損毀切片");
+        }
+        finally
+        {
+            ram21g.ReleaseUnregisteredBlob(badBlob!);
+        }
+
+        Console.WriteLine($"  -> 21G 200 秒超長聲音檔全管線實測 100% 通過：單筆 MP4 ({dbStart:F1}/{dbMid:F1}/{dbEnd:F1} dB)、批次 2×200s、成卷後 ({dbMerged:F1} dB)、8K MOV PCM 24-bit ({dbMov:F1} dB) 全數清晰有聲且 0 解碼錯誤！");
+    }
+
     if (File.Exists(PortableEnvironment.QueueStateFilePath)) File.Delete(PortableEnvironment.QueueStateFilePath);
     if (File.Exists(PortableEnvironment.QueueStateBackupFilePath)) File.Delete(PortableEnvironment.QueueStateBackupFilePath);
     if (File.Exists(PortableEnvironment.AppSettingsFilePath)) File.Delete(PortableEnvironment.AppSettingsFilePath);

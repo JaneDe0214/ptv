@@ -1583,6 +1583,9 @@ public sealed class RamSegmentStore : IDisposable
                 }
                 else if (size32 == 0)
                 {
+                    // moof.size=0 代表 FFmpeg 於非尋址 pipe 超過 32 KiB AVIO 緩衝而無法回寫表頭，屬於損毀片段，直接拒收！
+                    if (boxType == 0x6D6F6F66u)
+                        return false;
                     boxSize = totalLen - pos;
                 }
                 else
